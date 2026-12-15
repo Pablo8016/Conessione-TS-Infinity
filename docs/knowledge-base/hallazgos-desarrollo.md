@@ -64,6 +64,8 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 
 **Mensaje de "Aggiornamento completato" simplificado (15/12/2026):** a pedido del usuario, el MsgBox de `Aggiorna` ahora muestra solo 3 totales (TravelSpirit/Base TP, Aziende/persone/Mappature, Documenti/Base Consolidata), sin los detalles técnicos previos.
 
+12. **"Document date" aparecía SIEMPRE como "modificado" en `Analizza`, incluso en documentos nunca tocados (15/12/2026, test de los 10 documentos modificados tras los fix (8)/(8b)).** Causa: en "Base Consolidata" la fecha llega de Infinity como **texto ISO-8601 con hora y huso** (`"2026-12-15T00:00:00+01:00"`), mientras que en "Base TP" es una **fecha real** de Excel — `Trim$(CStr(...))` produce strings distintos para el mismo día (`"2026-12-15T00:00:00+01:00"` vs `"15/12/2026"`), así que ese campo quedaba marcado como cambiado en el 100% de los documentos, enmascarando diffs reales. **Fix:** nueva función `NormalizzaDataConfronto` (reduce ambos formatos a solo `"yyyy-mm-dd"`) aplicada específicamente a la columna "Document date" (columna 2 de las 9) en el loop de comparación de `Analizza`, dejando las otras 8 columnas sin cambios.
+
 ## Sincronización 15/12/2026
 
 - Se conectó este repositorio a la sesión de Claude y se verificó su contenido contra la copia de trabajo real (OneDrive, carpeta "00 - Doc tecnica", el `.xlsm` que se usa para los tests).

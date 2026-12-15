@@ -162,6 +162,19 @@ Option Explicit
 ' suffisso ".0" finale) e applicata al docId in
 ' RicostruisciBaseConsolidataDaInfinity, prima di usarlo sia nella
 ' colonna "Document id" sia nella "Chiave" di "Base Consolidata".
+'
+' 15/12/2026 (8c): "Document date" risultava SEMPRE "modificato" in
+' Analizza, anche per documenti mai toccati (confermato in test il
+' 15/12/2026, dopo i fix (8)/(8b): le altre 9 colonne confrontavano
+' correttamente, solo "Document date" restava evidenziata su tutte le
+' righe). Causa: in "Base Consolidata" la data arriva da Infinity come
+' TESTO ISO-8601 con ora e fuso ("2026-12-15T00:00:00+01:00"), mentre in
+' Base TP e' una vera Data di Excel - Trim$(CStr(...)) produce stringhe
+' diverse per lo STESSO giorno (es. "2026-12-15T00:00:00+01:00" contro
+' "15/12/2026"). Aggiunta la funzione NormalizzaDataConfronto (riduce
+' entrambi i formati alla sola parte "yyyy-mm-dd") e usata SOLO per la
+' colonna "Document date" nel confronto di Analizza (colonna 2 delle 9 di
+' Base TP), lasciando le altre 8 colonne invariate.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -474,7 +487,15 @@ Sub Analizza()
                 Dim diffCols As Object
                 Set diffCols = CreateObject("Scripting.Dictionary")
                 For i = 1 To N_DATA_COLS
-                    If Trim$(CStr(arrCo(rCo, i + 1))) <> Trim$(CStr(arrTP(r, i))) Then
+                    Dim valCo As String, valTP As String
+                    If i = 2 Then   ' "Document date": confronto normalizzato, vedi nota 15/12/2026 (8c)
+                        valCo = NormalizzaDataConfronto(arrCo(rCo, i + 1))
+                        valTP = NormalizzaDataConfronto(arrTP(r, i))
+                    Else
+                        valCo = Trim$(CStr(arrCo(rCo, i + 1)))
+                        valTP = Trim$(CStr(arrTP(r, i)))
+                    End If
+                    If valCo <> valTP Then
                         diffCols.Add i, True
                     End If
                 Next i
@@ -576,6 +597,25 @@ End Sub
 
 Private Function ChiaveDi(ByVal v1 As Variant, ByVal v2 As Variant) As String
     ChiaveDi = Trim$(CStr(v1)) & "|" & Trim$(CStr(v2))
+End Function
+
+' Riduce una data, che arrivi come vera Data di Excel o come testo
+' ISO-8601 con ora/fuso (es. "2026-12-15T00:00:00+01:00", cosi' come la
+' scrive "Base Consolidata" per i documenti letti da Infinity), alla sola
+' parte "yyyy-mm-dd", cosi' il confronto in Analizza non dipende dal
+' formato di origine - vedi nota 15/12/2026 (8c) in testa al modulo.
+Private Function NormalizzaDataConfronto(ByVal v As Variant) As String
+    If VarType(v) = vbDate Then
+        NormalizzaDataConfronto = Format(v, "yyyy-mm-dd")
+    Else
+        Dim s As String
+        s = Trim$(CStr(v))
+        If Len(s) >= 10 Then
+            NormalizzaDataConfronto = Left$(s, 10)
+        Else
+            NormalizzaDataConfronto = s
+        End If
+    End If
 End Function
 
 ' Divisione "best effort" di un nome completo TravelSpirit in Nome/
