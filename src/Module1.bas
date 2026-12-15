@@ -417,6 +417,10 @@ Sub Aggiorna()
     MsgBox "Aggiornamento completato." & vbCrLf & _
            "TravelSpirit (Base TP): " & nRigheTP & " righe." & _
            msgMappatura & msgConsolidata, vbInformation
+
+    ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
+    ' dopo "Aggiorna", il prossimo passo e' "Analizza".
+    ImpostaPassoFlusso 2
 End Sub
 
 Private Sub SvuotaTabella(ws As Worksheet)
@@ -634,6 +638,12 @@ Sub Analizza()
            "Nuovi: " & nNuovi & vbCrLf & _
            "Modificati: " & nMod & vbCrLf & _
            "Aziende/persone nuove: " & nNuoveAziende, vbInformation
+
+    ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
+    ' dopo "Analizza" si va al passo 3 (Carica nuove aziende e persone)
+    ' SOLO se ce ne sono di nuove, altrimenti si salta al passo 4
+    ' (Genera XML) - decisione presa dentro ImpostaPassoDopoAnalizza.
+    ImpostaPassoDopoAnalizza
 
     Foglio2.Activate
     Exit Sub
@@ -1568,6 +1578,11 @@ Sub Carica()
            "Documenti generati: " & nDocumenti & " (XML in " & cartella & ")" & vbCrLf & _
            "'Base Consolidata' si aggiorna da Infinity: esegui 'Aggiorna' per vederli riflessi li'." & _
            msgSaltati, vbInformation
+
+    ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
+    ' dopo "Carica" (generazione XML), il prossimo passo e' "Invia a
+    ' Infinity".
+    ImpostaPassoFlusso 5
     Exit Sub
 
 PuliziaCarica:

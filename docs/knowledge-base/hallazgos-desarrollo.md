@@ -114,3 +114,12 @@ A continuación se intentó un segundo test de **modificación** (10 de los 17 d
 - Solicitar a Zucchetti los 7 campos de `ZSYS_DOCUMENTI` que el XSD permite pero el query de lectura todavía no expone: `MVFLSCOR`, `MVCODAGE`, `MVDATDIV` (testata) y `MVDESSUP`, `MVUNIMIS`, `MVINICOM`, `MVFINCOM` (riga).
 - Mismo análisis de cobertura de campos (XSD vs. confirmado por Zucchetti vs. descargado) todavía no hecho para `ZSYS_AZIENDE`/`ZSYS_PERSONE`/`ZSYS_RAPPORTI`.
 - Preguntas aún abiertas con Zucchetti: contenido de `dinamicDataType.xsd` (valores de `ZCPAction`), ejemplo funcional de Update/Delete, comportamiento del registro de federación en Delete/Update, relación testata/righe en Delete de ZSYS_DOCUMENTI (ver `zucchetti-qa.md`, puntos 1–4).
+
+19. **Flusso visivo "pokayoke" sul pannello di controllo (15/12/2026).** Su richiesta dell'utente: solo il box/pulsante del passo eseguibile ora e' visibile ed evidenziato; gli altri 4 restano con un colore uniforme "spento" e il pulsante nascosto, cosi' non e' fisicamente possibile premere un pulsante nel momento sbagliato. Nuovo modulo `Modulo7_FlussoVisivo.bas`:
+    - Stato memorizzato nella cella nascosta `Foglio1!Z1` (1-5).
+    - `ImpostaPassoFlusso(passo)` - imposta lo stato e applica subito la visibilita'/i colori.
+    - `ImpostaPassoDopoAnalizza()` - dopo "Analizza", decide se il prossimo passo e' 3 (Carica nuove aziende e persone, se ce ne sono) o 4 (salta direttamente a Genera XML).
+    - `ResettaFlusso()` - torna sempre al Passo 1; l'utente assegnera' questa macro a un nuovo pulsante "Reset" (il vecchio pulsante "TestConnessioneInfinity" e' rimasto invariato e fuori dal flusso, per ora).
+    - `AggiornaVisibilitaFlusso()` - applica lo stato corrente a tutti e 5 i box/pulsanti (box: `B10:E15`/`F10:I15`/`J10:M15`/`N10:Q15`/`R10:U15`; pulsanti: `Button 1`/`Button 2`/`Button 4`/`Button 3`/`Button 8`).
+    - Integrato con una riga (`ImpostaPassoFlusso N` o `ImpostaPassoDopoAnalizza`) alla fine di `Aggiorna` e `Analizza` (Module1.bas), `CaricaNuoveAziende` (Modulo3_NuoveAziende.bas) e `InviaInfinity` (Modulo2_InfinitySOAP.bas, solo se `nErrori = 0`).
+    - Pendente lato utente: aggiungere `Call AggiornaVisibilitaFlusso` in `Workbook_Open` (modulo "ThisWorkbook", non gestibile da qui) cosi' il pannello si ripresenta correttamente riaprendo il file; e assegnare `ResettaFlusso` al nuovo pulsante "Reset".

@@ -212,6 +212,14 @@ ProssimoFile:
     Next i
 
     Application.StatusBar = False
+
+    ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
+    ' se TUTTI i file sono stati inviati con successo (nessun errore),
+    ' il processo e' concluso: si torna al Passo 1 (Aggiorna). Se e'
+    ' rimasto anche un solo errore, si resta al Passo 5 (Invia a
+    ' Infinity) per permettere di correggere e ritentare l'invio.
+    If nErrori = 0 Then ImpostaPassoFlusso 1
+
     MsgBox "Invio a Infinity completato." & vbCrLf & _
            "File inviati con successo: " & nInviati & " (spostati in 'Storico\enviados')" & vbCrLf & _
            "File con errori: " & nErrori & " (rimasti dove erano, da verificare)" & vbCrLf & vbCrLf & _
