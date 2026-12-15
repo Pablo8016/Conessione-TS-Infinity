@@ -349,25 +349,27 @@ Sub Aggiorna()
 
     Dim msgMappatura As String
     If righeMappatura >= 0 Then
-        msgMappatura = vbCrLf & "'Mappature' aggiornata dai dati Infinity (incluso Codice IVA/Codice Pagamento/Conto Contabile Ricavo): " & righeMappatura & " righe (clienti aziende/persone)."
+        msgMappatura = vbCrLf & "Aziende/persone (Mappature): " & righeMappatura & " righe."
     Else
         msgMappatura = vbCrLf & "ATTENZIONE: non sono riuscito ad aggiornare 'Mappature' da Infinity (dettaglio nel foglio 'Log', " & _
-                       "Tipo = 'Log Aggiornamento Anagrafiche'). I dati gia' presenti in 'Mappature' NON sono stati toccati."
+                       "Tipo = 'Log Aggiornamento Anagrafiche')."
     End If
 
     Dim msgConsolidata As String
     If righeConsolidata >= 0 Then
-        msgConsolidata = vbCrLf & "'Base Consolidata' ricostruita dai documenti REALMENTE presenti in Infinity: " & righeConsolidata & " documenti scaricati (tutti, anche quelli con cliente non ancora mappato - vedi dettaglio nel foglio 'Log')."
+        msgConsolidata = vbCrLf & "Documenti (Base Consolidata): " & righeConsolidata & " righe."
     ElseIf righeConsolidata = -1 And righeMappatura < 0 Then
         msgConsolidata = vbCrLf & "ATTENZIONE: non sono riuscito a ricostruire 'Base Consolidata' (dipende da 'Mappature' sopra, che non si e' aggiornata)."
     Else
-        msgConsolidata = vbCrLf & "ATTENZIONE: non sono riuscito a ricostruire 'Base Consolidata' (dettaglio nel foglio 'Log', Tipo = 'Log Lettura Documenti'). I dati gia' presenti in 'Base Consolidata' NON sono stati toccati."
+        msgConsolidata = vbCrLf & "ATTENZIONE: non sono riuscito a ricostruire 'Base Consolidata' (dettaglio nel foglio 'Log', Tipo = 'Log Lettura Documenti')."
     End If
 
+    ' 15/12/2026: messaggio semplificato su richiesta dell'utente - solo
+    ' i 3 totali (Base TP/TravelSpirit, Mappature/aziende-persone, Base
+    ' Consolidata/documenti), senza i dettagli tecnici precedenti.
     MsgBox "Aggiornamento completato." & vbCrLf & _
-           "Base TP contiene ora " & nRigheTP & " righe." & vbCrLf & _
-           "'Base Nuovi' e 'Base Modifiche' sono state svuotate." & msgMappatura & msgConsolidata & vbCrLf & vbCrLf & _
-           "Ora esegui 'Analizza'.", vbInformation
+           "TravelSpirit (Base TP): " & nRigheTP & " righe." & _
+           msgMappatura & msgConsolidata, vbInformation
 End Sub
 
 Private Sub SvuotaTabella(ws As Worksheet)
