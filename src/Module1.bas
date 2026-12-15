@@ -124,6 +124,28 @@ Option Explicit
 ' TroncaTesto, che accorcia il valore di MVDESART a 40 caratteri prima
 ' di scriverlo nell'XML, cosi' un Trip name/Booking Nr. lungo non blocca
 ' piu' l'intero lotto.
+'
+' 15/12/2026 (8): "Analizza" non riconosceva MAI un documento gia'
+' esistente come "modificato" - li trattava sempre come "nuovo", anche
+' quando Document id + Contact id coincidevano con uno gia' presente in
+' "Base Consolidata". Causa: la chiave di "Base Consolidata" si costruisce
+' in RicostruisciBaseConsolidataDaInfinity risolvendo il Contact id del
+' documento tramite CaricaMappaturaPerCodice, che confronta il MVCODCON
+' del documento (cosi' come lo restituisce Infinity, CON padding di zeri,
+' es. "000000000002632") contro ANCODICE in "Mappature" (pubblicato da
+' Infinity SENZA padding, es. "2632") - stesso valore numerico, stringhe
+' diverse, il confronto esatto falliva SEMPRE. Risultato: ogni documento
+' finiva con il Contact id di fallback "?<MVCODCON>", che non puo' mai
+' coincidere con "Document id|Contact id" costruito da ChiaveDi su Base
+' TP - bug confermato in test il 15/12/2026 (10 documenti modificati in
+' Base TP, tutti riproposti come "nuovi" invece che in "Base Modifiche";
+' confermato anche retroattivamente su tutte le "Aggiorna" dal 07/12/2026
+' in poi, che riportavano sempre "0 con Contact id risolto" nel foglio
+' "Log"). Aggiunta la funzione NormalizzaCodiceConto (toglie gli zeri
+' iniziali, solo se il valore e' interamente numerico) e applicata sia in
+' CaricaMappaturaPerCodice (chiave del dizionario) sia in
+' RicostruisciBaseConsolidataDaInfinity (valore cercato), cosi' i due lati
+' si confrontano nello stesso formato.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -853,13 +875,47 @@ Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
             If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
 
             Dim kCodice As String
-            kCodice = LCase$(codiceRiga)
+            kCodice = LCase$(NormalizzaCodiceConto(codiceRiga))
             If Not dizPerCodice.Exists(kCodice) Then
                 dizPerCodice.Add kCodice, Array(contactIdRiga, nomeRiga, vatRiga)
             End If
         End If
     Next r
 End Sub
+
+' Toglie gli zeri iniziali da un codice interamente numerico (es.
+' "000000000002632" -> "2632"), lasciando invariato qualunque altro
+' valore (non tutto cifre, es. un codice alfanumerico "TP98001"). Serve a
+' confrontare il MVCODCON di un documento (che Infinity restituisce CON
+' padding di zeri) con ANCODICE di "Mappature" (pubblicato SENZA padding)
+' - vedi nota 15/12/2026 (8) in testa al modulo.
+Private Function SoloCifre(ByVal s As String) As Boolean
+    Dim i As Long
+    If Len(s) = 0 Then
+        SoloCifre = False
+        Exit Function
+    End If
+    For i = 1 To Len(s)
+        Dim ch As String
+        ch = Mid$(s, i, 1)
+        If ch < "0" Or ch > "9" Then
+            SoloCifre = False
+            Exit Function
+        End If
+    Next i
+    SoloCifre = True
+End Function
+
+Private Function NormalizzaCodiceConto(ByVal s As String) As String
+    Dim t As String
+    t = Trim$(s)
+    If SoloCifre(t) Then
+        Do While Len(t) > 1 And Left$(t, 1) = "0"
+            t = Mid$(t, 2)
+        Loop
+    End If
+    NormalizzaCodiceConto = t
+End Function
 
 ' Divide MVDESART (scritto da XmlAddDocumento come tripName & " - Booking
 ' " & bookingNr) tornando a Trip name/Booking Nr separati. Usa l'ultima
@@ -1009,7 +1065,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
         contactId = "": contactName = "": contactVat = ""
         If Len(mvCodCon) > 0 Then
             Dim kCodice As String
-            kCodice = LCase$(mvCodCon)
+            kCodice = LCase$(NormalizzaCodiceConto(mvCodCon))
             If dizCodice.Exists(kCodice) Then
                 Dim infoCliente As Variant
                 infoCliente = dizCodice(kCodice)

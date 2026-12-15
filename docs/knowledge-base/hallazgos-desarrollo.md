@@ -57,6 +57,7 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 7. **`Add_ZSYS_RAPPORTI` para Persona fallaba con "Forma giuridica: campo obbligatorio" (20/11–24/11/2026).** Causa real: el tag `Descri` (orden Nombre/Apellido no coincidente). **Fix:** quitar `Descri`, agregar `CompanyId` igual a `ANCOMPANYID`.
 8. **Zero inicial perdido en campos de código (13/11/2026).** Leer `.Value` de una celda con formato "Generale" y un código que empieza en "0" (ej. Mastro contabile "0103020103") lo convierte a número y pierde el cero. **Fix:** usar siempre `.Text` para estos campos, nunca `.Value`.
 9. **`MVDESART` podía superar los 40 caracteres permitidos por el XSD (`ZCPchar40`), rompiendo el XML completo (14/12/2026).** El campo se construye como `tripName & " - Booking " & bookingNr`, y con nombres de trip largos supera el límite y produce un error `cvc-maxLength-valid` que invalida todo el batch. **Fix:** nueva constante `MAX_LEN_MVDESART = 40` y función `TroncaTesto(testo, maxLen)` en `Module1.bas`; `XmlAddDocumento` trunca el valor antes de escribirlo en `<MVDESART>`.
+10. **`Analizza` nunca detectaba un documento como "modificado" — siempre lo trataba como "nuevo" (15/12/2026).** La clave de "Base Consolidata" se arma en `RicostruisciBaseConsolidataDaInfinity` resolviendo el Contact id del documento vía `CaricaMappaturaPerCodice`, que compara el `MVCODCON` del documento (devuelto por Infinity **con padding de ceros**, ej. `"000000000002632"`) contra `ANCODICE` de "Mappature" (publicado por Infinity **sin padding**, ej. `"2632"`) — mismo valor numérico, strings distintos, el `LCase$` exacto fallaba siempre. Esto forzaba el Contact id de fallback `"?<MVCODCON>"` en el 100% de los documentos, confirmado retroactivamente en **todo el historial del LOG desde el 07/12/2026** ("0 con Contact id risolto" en cada "Aggiorna", nunca detectado hasta ahora porque nunca se había probado el camino de "modifica" contra un documento real). **Fix:** nueva función `NormalizzaCodiceConto` (quita ceros a la izquierda solo si el valor es enteramente numérico) aplicada en ambos lados de la comparación (`CaricaMappaturaPerCodice` y `RicostruisciBaseConsolidataDaInfinity`).
 
 ## Sincronización 15/12/2026
 
@@ -64,6 +65,18 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 - `src/Module1.bas` estaba desactualizado en el repo: le faltaba el fix (9) de arriba (`TroncaTesto`/`MAX_LEN_MVDESART`), ya presente y probado en la copia de OneDrive. Se actualizó este archivo con esa versión.
 - Se compararon los demás módulos: `Modulo2_InfinitySOAP.bas` (diferencia cosmética, sin cambio funcional), `Modulo3_NuoveAziende.bas`, `Modulo4_AggiornaNoteRapporti.bas`, `Modulo5_LecturaAnagrafiche.bas`, `Modulo6_LecturaDocumenti.bas` (idénticos). `Modulo4_AggiornaAziende.bas` en el repo está en una versión más nueva ("Versione 3", 18/11/2026) que la copia de OneDrive (más vieja) — se dejó sin tocar el archivo del repo.
 - De ahora en más, el repositorio de GitHub es la fuente de verdad del proyecto, según las instrucciones maestras: cualquier hallazgo, decisión o cambio de código relevante debe quedar registrado acá, no solo en el proyecto de Claude o en conversación.
+
+## Test 15/12/2026 — batería de 17 documentos / 7 contactos nuevos
+
+Se corrió un test completo de punta a punta con datos 100% nuevos (Contact id 151201–151207, Document id 151210–151226): 3 aziende + 4 persone, 17 documentos (9 en aziende, 8 en persone). Resultado verificado directamente en el archivo `Conessione_TP_-_Infinity  TEST.xlsm` (hojas "Mappature", "Base Consolidata" y "LOG"):
+
+- **Aggiorna** → OK.
+- **Analizza** → clasificación Azienda/Persona correcta (según VAT vacío/valorizado), 7 filas nuevas en "Nuove aziende e persone".
+- **CaricaNuoveAziende** → las 7 altas (`Add_ZSYS_AZIENDE`/`Add_ZSYS_PERSONE`/`Add_ZSYS_RAPPORTI`) terminaron `Stato: finished`, sin error. "Mappature" se actualizó solo (2617 → 2624 filas).
+- **Carica → Invia a Infinity** → los 17 `Add_ZSYS_DOCUMENTI` se procesaron `Stato: finished`, sin ningún `ErrorCode`, cada uno con su `MVSERIAL` definitivo asignado por Infinity. **Confirma que el fix (9) (truncamiento MVDESART) funciona correctamente en un lote real.**
+- Efecto secundario detectado (no es un bug, es consecuencia esperada del fix 9): la columna "Booking Nr." en "Base Consolidata" aparece truncada para los Trip name largos, porque `SpezzaDesart` separa Trip name/Booking Nr. desde el mismo `MVDESART` ya truncado a 40 caracteres — el dato en Infinity es correcto y válido, solo la reconstrucción visual en "Base Consolidata" pierde la cola del Booking Nr.
+
+A continuación se intentó un segundo test de **modificación** (10 de los 17 documentos, mismo Document id + Contact id, cambiando Total/Trip name/Booking Nr.) — ver hallazgo #10 arriba: `Analizza` los detectó como "nuevos" en vez de "modificados", lo que llevó al descubrimiento y fix de ese bug (normalización de ceros en `MVCODCON`/`ANCODICE`). **Este fix (10) todavía no fue validado con un test real** — pendiente: el usuario debe recompilar el módulo en Excel con el código actualizado y repetir el test de modificación de estos mismos 10 documentos para confirmar que ahora se detectan correctamente en "Base Modifiche".
 
 ## Decisiones de diseño relevantes
 
