@@ -1056,6 +1056,29 @@ Private Function NormalizzaIdDocumento(ByVal s As String) As String
     NormalizzaIdDocumento = t
 End Function
 
+' Converte la "Document date" grezza ricevuta da Infinity (testo ISO-8601
+' con ora/fuso, es. "2026-12-15T00:00:00+01:00") in una vera Data di
+' Excel, cosi' "Base Consolidata"/"Base Modifiche" (riga Originale) la
+' mostrano come una data leggibile invece del testo intero con ora e fuso
+' - segnalato dall'utente il 15/12/2026 ("si vede strano, dovrebbe
+' mostrare solo la data"). Usa DataDaISO (DateSerial, non CDate) per non
+' dipendere dalle impostazioni regionali del computer - stesso principio
+' del fix (11) sopra. Se il valore non e' nel formato atteso, lo lascia
+' invariato (meglio mostrare il dato grezzo che un errore).
+Private Function DataDocumentoConsolidata(ByVal v As Variant) As Variant
+    On Error GoTo Fallback
+    Dim s As String
+    s = Trim$(CStr(v))
+    If Len(s) >= 10 Then
+        DataDocumentoConsolidata = DataDaISO(Left$(s, 10))
+    Else
+        DataDocumentoConsolidata = v
+    End If
+    Exit Function
+Fallback:
+    DataDocumentoConsolidata = v
+End Function
+
 ' Divide MVDESART (scritto da XmlAddDocumento come tripName & " - Booking
 ' " & bookingNr) tornando a Trip name/Booking Nr separati. Usa l'ultima
 ' occorrenza del separatore, cosi' un Trip name che lo contenesse per
@@ -1230,7 +1253,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
         docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC))))
         rigaArr(1) = docId & "|" & contactIdChiave
         rigaArr(2) = docId
-        rigaArr(3) = arrDoc(rIn, COLDOC_MVDATDOC)
+        rigaArr(3) = DataDocumentoConsolidata(arrDoc(rIn, COLDOC_MVDATDOC))
         rigaArr(4) = arrDoc(rIn, COLDOC_MVCODVAL)
         rigaArr(5) = arrDoc(rIn, COLDOC_MVPREZZO)
         rigaArr(6) = contactIdChiave
@@ -1597,8 +1620,24 @@ Private Function NumeroSicuro(v As Variant) As Double
     ' solo punto, o nessun separatore: gia' nel formato giusto (punto
     ' decimale, o numero intero) - non si tocca nulla.
 
+    ' 15/12/2026 (11): CDbl e' sensibile alla configurazione regionale di
+    ' Windows (il carattere che CDbl considera decimale dipende dal
+    ' Pannello di controllo - Impostazioni internazionali). Su una
+    ' macchina con impostazioni europee/italiane (virgola decimale, punto
+    ' delle migliaia), CDbl("180.00") interpreta il punto come separatore
+    ' delle migliaia e restituisce 18000 invece di 180 - stesso sintomo
+    ' gia' descritto nel bug del 14/12/2026 (4) ("365.75" diventava
+    ' "36575.00"): quel fix aveva corretto la logica di quale simbolo
+    ' trattare come decimale nella stringa, ma la conversione finale con
+    ' CDbl restava comunque dipendente dalla lingua del computer. Val(),
+    ' al contrario di CDbl(), interpreta SEMPRE il punto come separatore
+    ' decimale, indipendentemente dalle impostazioni regionali - esattamente
+    ' il formato che la stringa "s" ha gia' a questo punto della funzione.
+    ' Bug confermato in test il 15/12/2026 (Total (excl. VAT) di "180.00"
+    ' convertito scorrettamente, causando un falso positivo permanente nel
+    ' confronto di Analizza - vedi nota (8e) sopra).
     On Error Resume Next
-    NumeroSicuro = CDbl(s)
+    NumeroSicuro = Val(s)
     On Error GoTo 0
 End Function
 
