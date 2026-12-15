@@ -1,0 +1,71 @@
+# Base de conocimiento — hallazgos del desarrollo
+
+> Integración TravelSpirit → Infinity (Zucchetti). Resumen operativo de arquitectura, decisiones y bugs encontrados/resueltos durante el desarrollo (noviembre–diciembre 2026). Para el detalle sesión por sesión ver el documento del proyecto `stato di avanzamento e prossimi passi.md`; para las preguntas y respuestas técnicas con Zucchetti ver `zucchetti-qa.md` en esta misma carpeta.
+
+## Alcance
+
+La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV="S"` = provvisorio). La conversión a factura de venta definitiva se hace manualmente desde Infinity (operación confirmada factible por administración, 14/12/2026 — ver pregunta 6 en `zucchetti-qa.md`). Los **incassi (`ZSYS_INCASSI`) están fuera de alcance**: administración los gestiona con un proceso separado.
+
+## Flujo principal (3 botones: Aggiorna → Analizza → Carica)
+
+1. **Aggiorna** (`Module1.bas`):
+   - Refresca "Base TP" (datos crudos de TravelSpirit, vía Power Query).
+   - Reconstruye "Mappature" por completo desde Infinity (`Modulo5_LecturaAnagrafiche.bas`): 15 columnas, todas publicadas directamente por Infinity (incluidos Codice IVA/Codice Pagamento/Conto Contabile Ricavo).
+   - Reconstruye "Base Consolidata" leyendo documento por documento desde Infinity (`RicostruisciBaseConsolidataDaInfinity`, usa `Modulo6_LecturaDocumenti.bas`); nunca se vuelve a escribir desde `Carica`.
+   - Limpia "Base Nuovi"/"Base Modifiche".
+2. **Analizza** (`Module1.bas`): compara "Base TP" vs "Base Consolidata" por clave (Document id + Contact id) y llena "Base Nuovi"/"Base Modifiche"; detecta clientes sin mapear y los agrega a "Nuove aziende e persone" (clasificados Azienda/Persona según si el Contact VAT number está vacío).
+3. **Carica** (`Module1.bas`): genera el XML `ZSYS_DOCUMENTI` (Add_/Update_) para las filas marcadas, lo guarda en disco (carpeta OneDrive `01 - XML`) y lo envía vía `Modulo2_InfinitySOAP.bas` (`InviaInfinity`).
+
+**Botón adicional:** `CaricaNuoveAziende` (`Modulo3_NuoveAziende.bas`) — onboarding de aziende/persone nuevas detectadas por Analizza; actualiza "Mappature" automáticamente al finalizar con éxito.
+
+**Módulos de mantenimiento puntual (backfill histórico, ya ejecutados o de uso ocasional):**
+- `Modulo4_AggiornaAziende.bas`: actualización masiva de `COTITLEADD` en aziende ya existentes en Infinity.
+- `Modulo4_AggiornaNoteRapporti.bas`: backfill del Contact id de TravelSpirit en `AN__NOTE` para rapporti históricos.
+
+## Mecanismo de matching TravelSpirit ↔ Infinity
+
+- El **Contact id** de TravelSpirit se codifica con prefijo `"TP"` en `COCOMPANYID_K` (azienda o persona) y en `ANCODICE_K`/`ANCOMPANYID` (rapporto) — mismo valor para ambos tipos.
+- El rapporto también lleva `CompanyId` (mismo valor) y `AN__NOTE` (formato `"TravelSpirit: <Contact id>"`) — es el campo que `Module1.bas` usa para recuperar el Contact id de un cliente ya existente en "Mappature", tanto para Aziende como para Persone.
+- Cuando el documento trae un **Contact VAT number**, la resolución de cliente usa el VAT number con prioridad sobre el Contact id (normalizado quitando prefijo de país y ceros iniciales — ver bug más abajo).
+- Clasificación Azienda/Persona: Contact VAT number vacío → Persona; valorizado → Azienda.
+- **Importante (14/12/2026):** el campo `MVCODCON` en los documentos debe llevar el **código externo** (`"TP" + Contact id`), no el código interno de Infinity leído de "Mappature" — ver hallazgo específico abajo.
+
+## Layout de "Base Consolidata" (Foglio5)
+
+36 columnas: columnas 1–11 (usadas por Analizza/Carica: Chiave, las 9 columnas equivalentes a "Base TP", y Codice IVA del documento) + columnas 12–36 (los 25 campos crudos recibidos de Infinity para cada documento, solo consulta/control, mismo orden de `CampiTabularDocumenti()` en `Modulo6_LecturaDocumenti.bas`).
+
+## Los 7 archivos del repositorio
+
+| Archivo | Responsabilidad |
+|---|---|
+| `Module1.bas` | Orquestación: Aggiorna/Analizza/Carica, generación XML documentos |
+| `Modulo2_InfinitySOAP.bas` | Cliente SOAP de bajo nivel (connect/initXml/putXml/closeXml/doProcess/checkDoProcess/getXml), Log unificado |
+| `Modulo3_NuoveAziende.bas` | Onboarding de aziende/persone + rapporti nuevos |
+| `Modulo4_AggiornaAziende.bas` | Actualización masiva de `COTITLEADD` en aziende ya existentes |
+| `Modulo4_AggiornaNoteRapporti.bas` | Backfill del Contact id en `AN__NOTE` para rapporti históricos |
+| `Modulo5_LecturaAnagrafiche.bas` | Lectura (solo lectura) de aziende/persone/rapporti desde Infinity |
+| `Modulo6_LecturaDocumenti.bas` | Lectura (solo lectura) de documentos desde Infinity |
+
+## Bugs clave encontrados y resueltos (cronológico)
+
+1. **Fusión de COCOMPANYID al enviar 2 Add_ en un mismo batch SOAP (07/12/2026).** Dos aziende enviadas juntas recibían el mismo código interno Infinity — se fusionaban silenciosamente, sin error en el log. **Fix:** una llamada SOAP completa (init→put→close→doProcess→checkDoProcess→getXml) por cada fila, nunca varias `Add_` en el mismo XML.
+2. **La fusión reaparecía incluso separando las llamadas una por una (14/12/2026).** Investigado a fondo con Zucchetti — causa real: **truncamiento silencioso de COIVA** (`nchar(12)` en Infinity) cuando se incluía el prefijo de país (ej. `"IT01234567901"`, 13 caracteres truncados a 12). Dos partidas IVA de test que solo diferían en el último dígito quedaban idénticas tras el truncamiento. **Fix:** `EstraiNazioneDaCodice` separa el prefijo de 2 letras (solo si el resto es numérico) y lo envía por separado como `OFNATION` (ISO Alpha-3, vía `MappaNazioneIso3`), nunca dentro de `COIVA`/`COFISCALCODE`.
+3. **`MVCODCON` rechazado como "no presente en archivo/tabla CONTI" (14/12/2026).** Causa: se enviaba el código interno de Infinity en vez del código externo. **Fix:** `MVCODCON` se construye siempre como `"TP" & ContactId`, igual que `COCOMPANYID_K`/`ANCODICE_K`.
+4. **`NumeroSicuro` interpretaba mal el separador decimal (14/12/2026).** Asumía siempre la convención europea (coma decimal) y eliminaba el punto como separador de miles, rompiendo importes que ya venían con punto decimal (ej. "365.75" → "36575"). **Fix:** detección del formato según cuál símbolo (punto o coma) aparece en última posición.
+5. **`TrovaMappatura` no encontraba clientes mapeados por VAT (14/12/2026).** `COIVA` publicado por Infinity no lleva prefijo de país, mientras que el VAT de TravelSpirit sí. **Fix:** `NormalizzaPartitaIva` quita el prefijo de país y los ceros iniciales antes de comparar.
+6. **Orden de campos de `XmlAddDocumento` no coincidía con el XSD (14/12/2026).** Infinity rechazaba el XML con error de validación `cvc-complex-type.2.4.a`. **Fix:** reordenados los tags para seguir la secuencia exacta del `ZSYS_DOCUMENTI.xsd`.
+7. **`Add_ZSYS_RAPPORTI` para Persona fallaba con "Forma giuridica: campo obbligatorio" (20/11–24/11/2026).** Causa real: el tag `Descri` (orden Nombre/Apellido no coincidente). **Fix:** quitar `Descri`, agregar `CompanyId` igual a `ANCOMPANYID`.
+8. **Zero inicial perdido en campos de código (13/11/2026).** Leer `.Value` de una celda con formato "Generale" y un código que empieza en "0" (ej. Mastro contabile "0103020103") lo convierte a número y pierde el cero. **Fix:** usar siempre `.Text` para estos campos, nunca `.Value`.
+
+## Decisiones de diseño relevantes
+
+- `AN__NOTE` se SOBRESCRIBE siempre por Infinity, nunca se acumula — cualquier lógica de backfill debe reconstruir el texto completo antes de enviarlo.
+- `MVCONTRO` (Conto Contabile Ricavo) se calcula en Infinity como MAX sobre documentos existentes del cliente — para un cliente nuevo está vacío siempre; se aplica un default local (no persistido) en `Carica` (`ApplicaDefaultMappatura`).
+- Siempre se usa `Add_` (nunca `Update_`) para aziende/persone: Infinity resuelve por convergencia de `COIVA`/`COFISCALCODE`.
+- Credenciales de entorno de TEST (ya documentadas en los propios archivos .bas del proyecto): usuario `marco.verzucoli`, compañía `SCAPE` — usadas tanto para el servicio de escritura (InfinitySyncro) como para los servicios de lectura (SQLDataProviderServer).
+
+## Pendientes / no decidido todavía
+
+- Solicitar a Zucchetti los 7 campos de `ZSYS_DOCUMENTI` que el XSD permite pero el query de lectura todavía no expone: `MVFLSCOR`, `MVCODAGE`, `MVDATDIV` (testata) y `MVDESSUP`, `MVUNIMIS`, `MVINICOM`, `MVFINCOM` (riga).
+- Mismo análisis de cobertura de campos (XSD vs. confirmado por Zucchetti vs. descargado) todavía no hecho para `ZSYS_AZIENDE`/`ZSYS_PERSONE`/`ZSYS_RAPPORTI`.
+- Preguntas aún abiertas con Zucchetti: contenido de `dinamicDataType.xsd` (valores de `ZCPAction`), ejemplo funcional de Update/Delete, comportamiento del registro de federación en Delete/Update, relación testata/righe en Delete de ZSYS_DOCUMENTI (ver `zucchetti-qa.md`, puntos 1–4).

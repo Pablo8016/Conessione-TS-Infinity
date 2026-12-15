@@ -1,0 +1,1457 @@
+Option Explicit
+
+' =====================================================================
+' TravelSpirit -> Infinity : Aggiorna / Analizza / Carica
+' Foglio1=Main, Foglio2=Base Nuovi, Foglio3=Base Modifiche,
+' Foglio4=Base TP, Foglio5=Base Consolidata, Foglio6=Mappature.
+' Si usano sempre i CodeName dei fogli (mai il nome della linguetta).
+' =====================================================================
+'
+' FLUSSO ATTUALE (stato al 07/12/2026):
+'   1) Aggiorna:
+'      - aggiorna "Base TP" dalla query Power Query (export TravelSpirit)
+'      - ripopola "Mappature" per intero dai dati Infinity (anagrafiche +
+'        rapporti clienti, query zsys_qelenco_clienti_webservices)
+'      - ripopola "Base Consolidata" per intero dai documenti Infinity
+'        (query zsys_qelenco_documenti_webservices), risolvendo il
+'        cliente di ogni documento tramite "Mappature"
+'      - svuota "Base Nuovi" e "Base Modifiche"
+'   2) Analizza: confronta "Base TP" con "Base Consolidata" (chiave
+'      Document id + Contact id) -> popola "Base Nuovi"/"Base Modifiche",
+'      e propone le aziende/persone non ancora mappate in
+'      "Nuove aziende e persone"
+'   3) Carica: genera l'XML ZSYS_DOCUMENTI dalle righe marcate e lo salva
+'      nella cartella OneDrive "01 - XML". "Base Consolidata" NON si
+'      scrive piu' da qui: si rilegge da Infinity al prossimo Aggiorna.
+'
+' Il Codice IVA e' un campo A LIVELLO DI DOCUMENTO (colonna aggiunta a
+' mano in Base Nuovi/Modifiche/Consolidata), non piu' solo dell'azienda.
+' Il Contact id del cliente si risolve SEMPRE tramite il campo AN__NOTE
+' del rapporto in Infinity (formato "TravelSpirit: <Contact id>"), sia
+' per Aziende sia per Persone - vedi CaricaMappature/CaricaMappaturaPerCodice.
+' Se un documento non risolve (AN__NOTE non ancora valorizzato sul
+' rapporto), "Base Consolidata" lo scrive comunque, con un Contact id di
+' fallback "?" & MVCODCON, cosi' resta visibile per indagare.
+'
+' "Base Consolidata" porta, oltre alle 9 colonne equivalenti a Base TP +
+' Codice IVA (colonne 1-11, usate da Analizza/Carica), anche TUTTI i 25
+' campi grezzi ricevuti da Infinity per ogni documento (colonne 12-36,
+' stesso ordine di CampiTabularDocumenti in Modulo6_LecturaDocumenti.bas),
+' solo a scopo di consultazione/controllo - Analizza e Carica continuano
+' a usare solo le colonne 1-11.
+'
+' 14/12/2026: AggiornaMappatureDaInfinity resa Public (prima Private) -
+' richiamata anche da Modulo3_NuoveAziende.bas (CaricaNuoveAziende) subito
+' dopo aver creato con successo aziende/persone/rapporti, cosi' "Mappature"
+' si aggiorna da sola senza che l'utente debba premere "Aggiorna" a mano.
+'
+' 14/12/2026 (2): MappaturaCompleta semplificata - blocca SOLO se manca il
+' Codice Cliente (ANCODICE). Conto Contabile Ricavo e Codice Pagamento,
+' se Infinity non li ha ancora valorizzati, vengono sostituiti con un
+' default locale da ApplicaDefaultMappatura PRIMA di generare il
+' documento in Carica (vedi quella funzione per il perche': il Conto
+' Contabile Ricavo lato Infinity si calcola come MAX sui documenti GIA
+' ESISTENTI del cliente, quindi per un cliente nuovo sarebbe sempre
+' vuoto - bloccare su quello impedirebbe per sempre il primo documento di
+' qualunque cliente nuovo).
+'
+' 14/12/2026 (3) - risposta Zucchetti (Andrea Gaggelli, 14:36): il
+' bloccante "MVCODCON non presente in archivio/tabella CONTI" NON era un
+' problema di sincronizzazione - era un errore nostro di codifica.
+' Zucchetti ha confermato che in Add_/Update_ZSYS_DOCUMENTI il campo
+' MVCODCON deve riportare il CODICE ESTERNO del cliente (quello che
+' usiamo come COCOMPANYID_K/ANCODICE_K, es. "TP98001"), NON il codice
+' interno Infinity (quello che leggiamo in "Mappature", es.
+' "000000000002618", ne' senza gli zeri davanti). E' l'import su AHRW che,
+' dato il codice esterno, risolve da solo a quale cliente interno
+' corrisponde. XmlAddDocumento ora ricostruisce il codice esterno dal
+' Contact id della riga (stesso prefisso "TP" usato da
+' Modulo3_NuoveAziende.bas), invece di usare il Codice Cliente letto da
+' "Mappature" (che resta comunque usato per decidere se il cliente e'
+' mappato - vedi MappaturaCompleta).
+'
+' 14/12/2026 (4): NumeroSicuro corretta - interpretava SEMPRE il "."
+' come separatore delle migliaia (convenzione europea) e lo eliminava,
+' quindi un importo gia' in formato con il punto come decimale (es.
+' "365.75", come arriva da "Base TP"/TravelSpirit) diventava "36575"
+' (perdeva la virgola decimale, importo moltiplicato per 100) - bug
+' confermato in test il 14/12/2026 (MVPREZZO="36575.00" invece di
+' "365.75" per il cliente TP99104). Corretta per riconoscere da sola il
+' formato (solo punto / solo virgola / entrambi, nel qual caso l'ultimo
+' simbolo che compare e' il separatore decimale) invece di assumere
+' sempre la convenzione europea.
+'
+' 14/12/2026 (5): aggiunta NormalizzaPartitaIva, usata da TrovaMappatura -
+' il campo COIVA pubblicato da Infinity in "Mappature" arriva SENZA il
+' prefisso di nazione (es. "2345678901"), mentre "Contact VAT number" in
+' Base TP/TravelSpirit lo porta (es. "IT02345678901"). Senza normalizzare,
+' TrovaMappatura non trovava mai una corrispondenza per VAT e trattava
+' clienti aziendali GIA' mappati come "non mappati" - bug confermato in
+' test il 14/12/2026 (5 documenti di Alpha Viaggi/Beta Turismo scartati
+' da Carica come "cliente non mappato" nonostante le aziende e i rapporti
+' fossero gia' stati creati con successo in Infinity).
+'
+' 14/12/2026 (5b): NormalizzaPartitaIva corretta per rimuovere anche gli
+' zeri iniziali dal resto numerico, non solo il prefisso alfabetico -
+' COIVA pubblicato da Infinity e' un valore NUMERICO (es. 2345678901,
+' senza lo zero iniziale eventualmente presente nella Partita IVA reale),
+' mentre il semplice taglio del prefisso "IT" da "IT02345678901" dava
+' "02345678901" (con lo zero) - ancora nessuna corrispondenza. Bug
+' confermato in un secondo test lo stesso giorno, con la funzione gia'
+' corretta per il prefisso ma non ancora per lo zero iniziale.
+'
+' 14/12/2026 (6): XmlAddDocumento scriveva i campi della riga documento
+' (ZSYS_DOCUMENTI_d) in un ordine diverso da quello richiesto dallo XSD
+' ufficiale (ZSYS_DOCUMENTI.xsd), che e' una xs:sequence rigida: l'ordine
+' corretto e' CPROWNUM_K, MVCODICE, MVDESART, MVNUMRIF_K, MVCODIVA,
+' MVPREZZO, MVSCONT1, MVSCONT2, MVCONTRO (saltando gli elementi opzionali
+' non valorizzati, es. MVUNIMIS/MVQTAMOV/MVDESSUP/MVINICOM/MVFINCOM).
+' Scrivevamo invece MVNUMRIF_K prima di MVCODICE, e MVDESART dopo
+' MVSCONT2 invece che subito dopo MVCODICE - Infinity rifiutava il file
+' con errore di validazione XSD (cvc-complex-type.2.4.a, "contenuto non
+' valido che inizia con l'elemento MVCODICE"), confermato in test il
+' 14/12/2026. Corretto l'ordine di scrittura per rispettare la sequenza
+' dello schema.
+' =====================================================================
+
+Private Const KEY_HEADER_1 As String = "Document id"
+Private Const KEY_HEADER_2 As String = "Contact id"
+Private Const KEY_HEADER_CLIENTE As String = "Contact id"
+Private Const HEADER_CONTACT_VAT As String = "Contact VAT number"
+
+' Prefisso del codice esterno TravelSpirit -> Infinity, usato per
+' COCOMPANYID_K/ANCODICE_K/ANCOMPANYID in Modulo3_NuoveAziende.bas e, dal
+' 14/12/2026, anche per MVCODCON nei documenti (vedi nota in testa al
+' modulo e XmlAddDocumento) - tenere allineato ai due moduli se cambia.
+Private Const PREFISSO_CODICE_ESTERNO As String = "TP"
+
+' Classificazione Azienda/Persona: "Contact VAT number" vuoto -> Persona,
+' valorizzato -> Azienda (tabella comune ba_contact lato Infinity,
+' distinta dal campo COFORGIU).
+Private Const HEADER_TIPO_ANAGRAFICA As String = "Tipo"
+Private Const TIPO_AZIENDA As String = "Azienda"
+Private Const TIPO_PERSONA As String = "Persona"
+
+Private Const NOME_FOGLIO_NUOVE_AZIENDE As String = "Nuove aziende e persone"
+Private Const FORMA_GIURIDICA_DEFAULT As String = "ALT"           ' Azienda
+Private Const FORMA_GIURIDICA_DEFAULT_PERSONA As String = "PER"   ' Persona
+
+' --- Default per i campi "tecnici" di ZSYS_AZIENDE/ZSYS_PERSONE/
+'     ZSYS_RAPPORTI, usati per precompilare le nuove righe di "Nuove
+'     aziende e persone" (modificabili dall'utente prima di "Caricare"). ---
+Private Const LOCALITA_DEFAULT_NA As String = "N/D"
+Private Const TIPO_RAPPORTO_DEFAULT_NA As String = "C"         ' C=Cliente, F=Fornitore
+Private Const MASTRO_CONTABILE_DEFAULT_NA As String = "0103020103"   ' "AGENZIE DI VIAGGIO"
+Private Const CATEGORIA_CONTABILE_DEFAULT_NA As String = "DV"        ' "Pratiche 74ter DV"
+
+' Colonne dati di Base TP (fisse): deve corrispondere al numero di
+' colonne esposte dalla query Power Query di "Base TP".
+Private Const N_DATA_COLS As Long = 9
+
+' Offset colonne di controllo nelle varie basi:
+'   Base TP (Foglio4)         : colonna dati i -> colonna i
+'   Base Nuovi (Foglio2)      : colonna dati i -> colonna i + 1  (Caricare?)
+'   Base Modifiche (Foglio3)  : colonna dati i -> colonna i + 2  (Caricare modifica?/Versione)
+'   Base Consolidata (Foglio5): colonna dati i -> colonna i + 1  (Chiave)
+Private Const OFFSET_NUOVI As Long = 1
+Private Const OFFSET_MODIFICHE As Long = 2
+Private Const OFFSET_CONSOLIDATA As Long = 1
+
+' Codice IVA a livello di DOCUMENTO: decima colonna dati, dopo le 9 che
+' vengono da Base TP (aggiunta a mano nell'Excel, letta/scritta sempre
+' per posizione fissa, mai per header - non viene da Base TP).
+Private Const COL_CODICE_IVA_NUOVI As Long = N_DATA_COLS + OFFSET_NUOVI + 1
+Private Const COL_CODICE_IVA_MODIFICHE As Long = N_DATA_COLS + OFFSET_MODIFICHE + 1
+Private Const COL_CODICE_IVA_CONSOLIDATA As Long = N_DATA_COLS + OFFSET_CONSOLIDATA + 1
+
+' "Base Consolidata" porta anche TUTTI i campi grezzi ricevuti da
+' Infinity per ogni documento (stesso ordine/numero di
+' CampiTabularDocumenti in Modulo6_LecturaDocumenti.bas), dopo le colonne
+' 1-11 usate da Analizza/Carica - solo a scopo di consultazione.
+Private Const N_CAMPI_DOCUMENTI_INFINITY As Long = 25
+Private Const COL_PRIMO_CAMPO_INFINITY As Long = COL_CODICE_IVA_CONSOLIDATA + 1
+Private Const COL_ULTIMO_CAMPO_INFINITY As Long = COL_CODICE_IVA_CONSOLIDATA + N_CAMPI_DOCUMENTI_INFINITY
+
+' Default per precompilare Codice IVA/Conto/Codice Pagamento su una riga
+' nuova di "Nuove aziende e persone" o sul Codice IVA di un documento di
+' un cliente ancora non mappato.
+Private Const CODICE_IVA_DEFAULT_AZIENDA_NON_MAPPATA As String = "74"
+Private Const CONTO_RICAVO_DEFAULT_MAPPATURA As String = "20252"
+Private Const CODICE_PAGAMENTO_DEFAULT_MAPPATURA As String = "BON"
+
+' --- Parametri fissi di generazione XML ZSYS_DOCUMENTI ---
+Private Const CFG_MVALFDOC As String = "DV"
+Private Const CFG_MVCLADOC As String = "DI"
+Private Const CFG_MVFLVEAC As String = "V"
+Private Const CFG_MVTIPDOC As String = "PREF7"
+Private Const CFG_MVTIPSOG As String = "CLI"
+Private Const CFG_MVTIPCON As String = "C"
+Private Const CFG_MVCODICE As String = "SERVIZI 74TER"   ' Codice articolo/servizio fisso
+Private Const CFG_FLPROV_TEST As String = "S"            ' "S"=Provvisorio (prefattura); gli incassi non si generano da qui
+
+' Sottocartella FISSA dentro la cartella OneDrive dell'utente, dove
+' "Carica" salva gli XML generati. Ricostruita a runtime con
+' Environ$("USERPROFILE") cosi' funziona su qualunque PC che sincronizzi
+' la stessa libreria SharePoint.
+Private Const CFG_SOTTOCARTELLA_OUTPUT As String = "OneDrive - S-Cape Partners\S-Cape Partners Italy-ITA_Administration - Documenti\01 - XML\"
+
+' Se un cliente non e' mappato completamente (Codice Cliente/Conto/Codice
+' Pagamento), il documento resta "saltato" in Carica finche' non si
+' completa la mappatura in Infinity.
+Private Const PLACEHOLDER_MAPPATURA As String = "DA_MAPPARE"
+
+' Cache di TrovaCol: evita di riscandire le intestazioni ogni volta che si
+' cerca lo stesso header sullo stesso foglio. Si azzera a inizio di ogni macro.
+Private gTrovaColCache As Object
+
+Private Sub ResetCacheColonne()
+    Set gTrovaColCache = CreateObject("Scripting.Dictionary")
+End Sub
+
+Private Function TrovaCol(ws As Worksheet, headerName As String) As Long
+    If gTrovaColCache Is Nothing Then Set gTrovaColCache = CreateObject("Scripting.Dictionary")
+    Dim chiaveCache As String
+    chiaveCache = ws.Name & "||" & headerName
+    If gTrovaColCache.Exists(chiaveCache) Then
+        TrovaCol = gTrovaColCache(chiaveCache)
+        Exit Function
+    End If
+
+    Dim lastCol As Long, c As Long
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+    For c = 1 To lastCol
+        If Trim$(CStr(ws.Cells(1, c).Value)) = headerName Then
+            gTrovaColCache.Add chiaveCache, c
+            TrovaCol = c
+            Exit Function
+        End If
+    Next c
+    gTrovaColCache.Add chiaveCache, 0
+    TrovaCol = 0
+End Function
+
+Private Function UltimaRiga(ws As Worksheet, Optional col As Long = 1) As Long
+    UltimaRiga = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+End Function
+
+Private Sub ModoVeloce(attivo As Boolean)
+    Application.ScreenUpdating = Not attivo
+    If attivo Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+        Application.Calculation = xlCalculationManual
+    Else
+        Application.ScreenUpdating = True
+        Application.EnableEvents = True
+        Application.Calculation = xlCalculationAutomatic
+        Application.StatusBar = False
+    End If
+End Sub
+
+' =======================================================================
+' 1) AGGIORNA
+' =======================================================================
+Sub Aggiorna()
+    ResetCacheColonne
+
+    Dim ok As Boolean
+    ok = False
+
+    On Error Resume Next
+    Dim lo As ListObject
+    Set lo = Foglio4.ListObjects(1)
+    If Not lo Is Nothing Then
+        lo.QueryTable.BackgroundQuery = False
+        ok = lo.QueryTable.Refresh(False)
+    End If
+    On Error GoTo 0
+
+    If Not ok Then
+        On Error Resume Next
+        ThisWorkbook.RefreshAll
+        DoEvents
+        On Error GoTo 0
+        MsgBox "Non sono riuscito a confermare l'aggiornamento tramite la connessione di 'Base TP'." & vbCrLf & _
+               "Ho comunque lanciato un aggiornamento generale delle connessioni." & vbCrLf & _
+               "Verifica manualmente il contenuto di 'Base TP' prima di continuare.", vbExclamation
+    End If
+
+    Dim righeMappatura As Long
+    righeMappatura = AggiornaMappatureDaInfinity()
+
+    Dim righeConsolidata As Long
+    righeConsolidata = RicostruisciBaseConsolidataDaInfinity(righeMappatura)
+
+    SvuotaTabella Foglio2
+    SvuotaTabella Foglio3
+
+    Dim nRigheTP As Long
+    nRigheTP = UltimaRiga(Foglio4) - 1
+    If nRigheTP < 0 Then nRigheTP = 0
+
+    Foglio1.Range("B19").Value = Format(Now, "dd/mm/yyyy hh:mm")
+    Foglio1.Range("E19").Value = "-"
+    Foglio1.Range("H19").Value = "-"
+    Foglio1.Range("K19").Value = "-"
+
+    Dim msgMappatura As String
+    If righeMappatura >= 0 Then
+        msgMappatura = vbCrLf & "'Mappature' aggiornata dai dati Infinity (incluso Codice IVA/Codice Pagamento/Conto Contabile Ricavo): " & righeMappatura & " righe (clienti aziende/persone)."
+    Else
+        msgMappatura = vbCrLf & "ATTENZIONE: non sono riuscito ad aggiornare 'Mappature' da Infinity (dettaglio nel foglio 'Log', " & _
+                       "Tipo = 'Log Aggiornamento Anagrafiche'). I dati gia' presenti in 'Mappature' NON sono stati toccati."
+    End If
+
+    Dim msgConsolidata As String
+    If righeConsolidata >= 0 Then
+        msgConsolidata = vbCrLf & "'Base Consolidata' ricostruita dai documenti REALMENTE presenti in Infinity: " & righeConsolidata & " documenti scaricati (tutti, anche quelli con cliente non ancora mappato - vedi dettaglio nel foglio 'Log')."
+    ElseIf righeConsolidata = -1 And righeMappatura < 0 Then
+        msgConsolidata = vbCrLf & "ATTENZIONE: non sono riuscito a ricostruire 'Base Consolidata' (dipende da 'Mappature' sopra, che non si e' aggiornata)."
+    Else
+        msgConsolidata = vbCrLf & "ATTENZIONE: non sono riuscito a ricostruire 'Base Consolidata' (dettaglio nel foglio 'Log', Tipo = 'Log Lettura Documenti'). I dati gia' presenti in 'Base Consolidata' NON sono stati toccati."
+    End If
+
+    MsgBox "Aggiornamento completato." & vbCrLf & _
+           "Base TP contiene ora " & nRigheTP & " righe." & vbCrLf & _
+           "'Base Nuovi' e 'Base Modifiche' sono state svuotate." & msgMappatura & msgConsolidata & vbCrLf & vbCrLf & _
+           "Ora esegui 'Analizza'.", vbInformation
+End Sub
+
+Private Sub SvuotaTabella(ws As Worksheet)
+    Dim lastRow As Long, lastCol As Long
+    lastRow = UltimaRiga(ws)
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+    If lastRow > 1 Then
+        ' .ClearContents (non .Clear): preserva formati/validazione dati
+        ' impostati a mano dall'utente (es. elenco a discesa Codice IVA).
+        With ws.Range(ws.Cells(2, 1), ws.Cells(lastRow, lastCol))
+            .ClearContents
+            .Interior.ColorIndex = xlNone
+        End With
+    End If
+End Sub
+
+' =======================================================================
+' 2) ANALIZZA
+'    Confronta Base TP con Base Consolidata (chiave Document id+Contact
+'    id); non trovato -> Base Nuovi; trovato con differenze -> Base
+'    Modifiche (riga Originale + Modificata, celle cambiate in arancione).
+'    Legge/scrive con array in memoria (non cella per cella) per
+'    performance su migliaia di righe.
+' =======================================================================
+Sub Analizza()
+    ResetCacheColonne
+
+    Dim colKey1_TP As Long, colKey2_TP As Long
+    colKey1_TP = TrovaCol(Foglio4, KEY_HEADER_1)
+    colKey2_TP = TrovaCol(Foglio4, KEY_HEADER_2)
+    If colKey1_TP = 0 Or colKey2_TP = 0 Then
+        MsgBox "Non trovo le colonne chiave ('" & KEY_HEADER_1 & "' / '" & KEY_HEADER_2 & "') in Base TP." & vbCrLf & _
+               "Controlla che l'intestazione non sia stata modificata.", vbCritical
+        Exit Sub
+    End If
+
+    Dim colContactId_TP As Long, colVat_TP As Long
+    colContactId_TP = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
+    colVat_TP = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
+
+    Dim lastRowTP As Long
+    lastRowTP = UltimaRiga(Foglio4)
+    If lastRowTP < 2 Then
+        MsgBox "Base TP e' vuota. Esegui prima 'Aggiorna'.", vbExclamation
+        Exit Sub
+    End If
+
+    SvuotaTabella Foglio2
+    SvuotaTabella Foglio3
+
+    Dim wsNuoveAzClear As Worksheet
+    On Error Resume Next
+    Set wsNuoveAzClear = ThisWorkbook.Worksheets(NOME_FOGLIO_NUOVE_AZIENDE)
+    On Error GoTo 0
+    If Not wsNuoveAzClear Is Nothing Then SvuotaTabella wsNuoveAzClear
+
+    On Error GoTo Pulizia
+    ModoVeloce True
+    Application.StatusBar = "Analisi in corso..."
+
+    Dim arrTP As Variant
+    arrTP = Foglio4.Range(Foglio4.Cells(2, 1), Foglio4.Cells(lastRowTP, N_DATA_COLS)).Value
+    Dim nRigheTP As Long
+    nRigheTP = UBound(arrTP, 1)
+
+    Dim lastRowCo As Long
+    lastRowCo = UltimaRiga(Foglio5)
+    Dim arrCo As Variant
+    Dim diz As Object
+    Set diz = CreateObject("Scripting.Dictionary")
+    Dim r As Long, chiave As String
+
+    If lastRowCo >= 2 Then
+        arrCo = Foglio5.Range(Foglio5.Cells(2, 1), Foglio5.Cells(lastRowCo, COL_CODICE_IVA_CONSOLIDATA)).Value
+        For r = 1 To UBound(arrCo, 1)
+            chiave = Trim$(CStr(arrCo(r, 1)))
+            If Len(chiave) > 1 And Not diz.Exists(chiave) Then diz.Add chiave, r
+        Next r
+    End If
+
+    Dim dizPerId As Object, dizPerVat As Object
+    CaricaMappature dizPerId, dizPerVat
+
+    Dim i As Long, rCo As Long
+    Dim nNuovi As Long, nMod As Long
+    Dim idxNuovi() As Long
+    ReDim idxNuovi(1 To nRigheTP)
+    Dim idxModTP() As Long, idxModCo() As Long
+    ReDim idxModTP(1 To nRigheTP)
+    ReDim idxModCo(1 To nRigheTP)
+    Dim diffColsPerMod() As Object
+    ReDim diffColsPerMod(1 To nRigheTP)
+
+    For r = 1 To nRigheTP
+        chiave = ChiaveDi(arrTP(r, colKey1_TP), arrTP(r, colKey2_TP))
+        If Len(chiave) > 1 Then
+            If Not diz.Exists(chiave) Then
+                nNuovi = nNuovi + 1
+                idxNuovi(nNuovi) = r
+            Else
+                rCo = diz(chiave)
+                Dim diffCols As Object
+                Set diffCols = CreateObject("Scripting.Dictionary")
+                For i = 1 To N_DATA_COLS
+                    If Trim$(CStr(arrCo(rCo, i + 1))) <> Trim$(CStr(arrTP(r, i))) Then
+                        diffCols.Add i, True
+                    End If
+                Next i
+                If diffCols.Count > 0 Then
+                    nMod = nMod + 1
+                    idxModTP(nMod) = r
+                    idxModCo(nMod) = rCo
+                    Set diffColsPerMod(nMod) = diffCols
+                End If
+            End If
+        End If
+    Next r
+
+    If nNuovi > 0 Then
+        Dim arrOutNuovi() As Variant
+        ReDim arrOutNuovi(1 To nNuovi, 1 To COL_CODICE_IVA_NUOVI)
+        For r = 1 To nNuovi
+            arrOutNuovi(r, 1) = "Caricare"
+            For i = 1 To N_DATA_COLS
+                arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
+            Next i
+
+            Dim contactIdRiga As String, vatRiga As String
+            Dim infoRiga As Variant, trovataRiga As Boolean
+            contactIdRiga = Trim$(CStr(arrTP(idxNuovi(r), colContactId_TP)))
+            If colVat_TP > 0 Then vatRiga = Trim$(CStr(arrTP(idxNuovi(r), colVat_TP))) Else vatRiga = ""
+            trovataRiga = TrovaMappatura(contactIdRiga, vatRiga, dizPerId, dizPerVat, infoRiga)
+            If trovataRiga Then
+                arrOutNuovi(r, COL_CODICE_IVA_NUOVI) = infoRiga(1)
+            Else
+                arrOutNuovi(r, COL_CODICE_IVA_NUOVI) = CODICE_IVA_DEFAULT_AZIENDA_NON_MAPPATA
+            End If
+        Next r
+        Foglio2.Range(Foglio2.Cells(2, 1), Foglio2.Cells(1 + nNuovi, COL_CODICE_IVA_NUOVI)).Value = arrOutNuovi
+    End If
+
+    If nMod > 0 Then
+        Dim arrOutMod() As Variant
+        ReDim arrOutMod(1 To nMod * 2, 1 To COL_CODICE_IVA_MODIFICHE)
+        For r = 1 To nMod
+            arrOutMod(r * 2 - 1, 1) = ""
+            arrOutMod(r * 2 - 1, 2) = "Originale"
+            arrOutMod(r * 2, 1) = "Si"
+            arrOutMod(r * 2, 2) = "Modificata"
+            For i = 1 To N_DATA_COLS
+                arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = arrCo(idxModCo(r), i + 1)
+                arrOutMod(r * 2, i + OFFSET_MODIFICHE) = arrTP(idxModTP(r), i)
+            Next i
+
+            Dim codIvaStorico As Variant
+            codIvaStorico = arrCo(idxModCo(r), N_DATA_COLS + 2)
+            arrOutMod(r * 2 - 1, COL_CODICE_IVA_MODIFICHE) = codIvaStorico
+            arrOutMod(r * 2, COL_CODICE_IVA_MODIFICHE) = codIvaStorico
+        Next r
+        Foglio3.Range(Foglio3.Cells(2, 1), Foglio3.Cells(1 + nMod * 2, COL_CODICE_IVA_MODIFICHE)).Value = arrOutMod
+
+        For r = 1 To nMod
+            Dim rigaFoglio As Long
+            rigaFoglio = 1 + r * 2
+            Dim ci As Variant
+            For Each ci In diffColsPerMod(r).Keys
+                Foglio3.Cells(rigaFoglio, CLng(ci) + OFFSET_MODIFICHE).Interior.Color = RGB(255, 196, 120)
+            Next ci
+        Next r
+    End If
+
+    Dim nNuoveAziende As Long
+    nNuoveAziende = AggiornaNuoveAziende(arrTP, nRigheTP)
+
+    ModoVeloce False
+
+    Foglio1.Range("E19").Value = Format(Now, "dd/mm/yyyy hh:mm")
+    Foglio1.Range("H19").Value = nNuovi & " nuovi / " & nMod & " modifiche"
+    Foglio1.Range("K19").Value = "-"
+
+    Dim msgNuoveAziende As String
+    If nNuoveAziende > 0 Then
+        msgNuoveAziende = vbCrLf & vbCrLf & "Aziende/persone nuove individuate (non ancora mappate in Infinity): " & nNuoveAziende & _
+            "." & vbCrLf & "Rivedi il foglio '" & NOME_FOGLIO_NUOVE_AZIENDE & "' (controlla anche la colonna 'Tipo' " & _
+            "precompilata in base al Contact VAT number, e i campi Localita'/Tipo rapporto/Mastro e Categoria " & _
+            "contabile) e COMPILA OBBLIGATORIAMENTE Codice IVA/Conto Contabile Ricavo/Codice Pagamento (precompilati " & _
+            "con un default, ma da rivedere) prima di lanciare 'CaricaNuoveAziende'. Dopo 'CaricaNuoveAziende' " & _
+            "'Mappature' si aggiorna automaticamente con questi nuovi clienti."
+    End If
+
+    MsgBox "Analisi completata:" & vbCrLf & _
+           "Nuovi: " & nNuovi & vbCrLf & _
+           "Modificati: " & nMod & vbCrLf & vbCrLf & _
+           "Rivedi 'Base Nuovi' e 'Base Modifiche' prima di premere 'Carica'. Controlla anche la colonna 'Codice IVA' " & _
+           "(precompilata con un default, editabile)." & msgNuoveAziende, vbInformation
+
+    Foglio2.Activate
+    Exit Sub
+
+Pulizia:
+    ModoVeloce False
+    MsgBox "Si e' verificato un errore durante l'analisi: " & Err.Description, vbCritical
+End Sub
+
+Private Function ChiaveDi(ByVal v1 As Variant, ByVal v2 As Variant) As String
+    ChiaveDi = Trim$(CStr(v1)) & "|" & Trim$(CStr(v2))
+End Function
+
+' Divisione "best effort" di un nome completo TravelSpirit in Nome/
+' Cognome (prima parola = Nome, resto = Cognome), per precompilare
+' ZSYS_PERSONE (COSURNAME/CONAME). Restano sempre editabili a mano.
+' Se non c'e' nessuno spazio (un solo "nome" senza separazione, es. una
+' ragione sociale caricata per errore come Persona), il Cognome resta
+' VUOTO invece di duplicare lo stesso testo in Nome e Cognome (bug
+' confermato in test il 07/12/2026: duplicava il valore e Infinity
+' costruiva un COTITLE tipo "X X") - l'utente deve completare il Cognome
+' a mano prima di "CaricaNuoveAziende" (ValidaCampiObbligatori lo blocca).
+Private Sub DividiNomeCognome(ByVal nomeCompleto As String, ByRef nomeOut As String, ByRef cognomeOut As String)
+    Dim s As String
+    s = Trim$(nomeCompleto)
+    If Len(s) = 0 Then
+        nomeOut = "": cognomeOut = ""
+        Exit Sub
+    End If
+    Dim posSpazio As Long
+    posSpazio = InStr(s, " ")
+    If posSpazio = 0 Then
+        nomeOut = s
+        cognomeOut = ""
+    Else
+        nomeOut = Left$(s, posSpazio - 1)
+        cognomeOut = Trim$(Mid$(s, posSpazio + 1))
+    End If
+End Sub
+
+' Individua le aziende/persone TravelSpirit (per "Contact id") non ancora
+' mappate in Infinity e le aggiunge a "Nuove aziende e persone", con i
+' campi minimi precompilati (editabili prima di "Caricare" -
+' CaricaNuoveAziende in Modulo3 legge questi valori dalle colonne).
+' Idempotente: non duplica righe gia' proposte o gia' mappate.
+Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Long
+    Dim wsNuove As Worksheet
+    On Error Resume Next
+    Set wsNuove = ThisWorkbook.Worksheets(NOME_FOGLIO_NUOVE_AZIENDE)
+    On Error GoTo 0
+    If wsNuove Is Nothing Then
+        AggiornaNuoveAziende = 0
+        Exit Function
+    End If
+
+    Dim colContactId As Long, colContactName As Long, colVat As Long
+    colContactId = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
+    colContactName = TrovaCol(Foglio4, "Contact name")
+    colVat = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
+    If colContactId = 0 Then
+        AggiornaNuoveAziende = 0
+        Exit Function
+    End If
+
+    Dim dizPerId As Object, dizPerVat As Object
+    CaricaMappature dizPerId, dizPerVat
+
+    Dim dizPendenti As Object
+    Set dizPendenti = CreateObject("Scripting.Dictionary")
+    Dim lastRowNuove As Long
+    lastRowNuove = UltimaRiga(wsNuove)
+    If lastRowNuove >= 2 Then
+        Dim rp As Long
+        For rp = 2 To lastRowNuove
+            Dim kPend As String
+            kPend = LCase$(Trim$(CStr(wsNuove.Cells(rp, 2).Value)))
+            If Len(kPend) > 0 And Not dizPendenti.Exists(kPend) Then dizPendenti.Add kPend, True
+        Next rp
+    End If
+
+    Dim r As Long, contactId As String, vat As String, chiave As String
+    Dim infoTrovata As Variant, giaMappata As Boolean
+    Dim nuovi As Collection
+    Set nuovi = New Collection
+    For r = 1 To nRigheTP
+        contactId = Trim$(CStr(arrTP(r, colContactId)))
+        If Len(contactId) > 0 Then
+            If colVat > 0 Then vat = Trim$(CStr(arrTP(r, colVat))) Else vat = ""
+            giaMappata = TrovaMappatura(contactId, vat, dizPerId, dizPerVat, infoTrovata)
+            chiave = LCase$(contactId)
+            If Not giaMappata And Not dizPendenti.Exists(chiave) Then
+                dizPendenti.Add chiave, True
+                Dim nomeAz As String, vatAz As String
+                If colContactName > 0 Then nomeAz = Trim$(CStr(arrTP(r, colContactName))) Else nomeAz = ""
+                vatAz = vat
+                nuovi.Add Array(contactId, nomeAz, vatAz)
+            End If
+        End If
+    Next r
+
+    If nuovi.Count = 0 Then
+        AggiornaNuoveAziende = 0
+        Exit Function
+    End If
+
+    Dim rigaScrittura As Long, itm As Variant
+    rigaScrittura = UltimaRiga(wsNuove) + 1
+    If rigaScrittura < 2 Then rigaScrittura = 2
+    ' Codice fiscale/Partita IVA/Mastro contabile/Categoria contabile
+    ' forzati a formato testo: altrimenti Excel li tratta come numero e
+    ' perde eventuali zeri iniziali (es. Mastro contabile "0103020103").
+    '
+    ' Layout "Nuove aziende e persone":
+    '   1 Caricare | 2 Contact id | 3 Contact name | 4 Tipo |
+    '   5 Forma giuridica | 6 Codice fiscale | 7 Partita IVA |
+    '   8 Localita' | 9 Tipo rapporto | 10 Mastro contabile |
+    '   11 Categoria contabile | 12 Codice IVA | 13 Conto Contabile Ricavo |
+    '   14 Codice Pagamento | 15 Cognome (solo Persona) |
+    '   16 Nome (solo Persona) | 17 Stato
+    For Each itm In nuovi
+        Dim contactIdN As String, nomeN As String, vatN As String, tipoN As String, formaN As String
+        Dim nomePersona As String, cognomePersona As String
+        contactIdN = itm(0)
+        nomeN = itm(1)
+        vatN = itm(2)
+
+        If Len(Trim$(vatN)) = 0 Then
+            tipoN = TIPO_PERSONA
+            formaN = FORMA_GIURIDICA_DEFAULT_PERSONA
+            DividiNomeCognome nomeN, nomePersona, cognomePersona
+        Else
+            tipoN = TIPO_AZIENDA
+            formaN = FORMA_GIURIDICA_DEFAULT
+            nomePersona = "": cognomePersona = ""
+        End If
+
+        wsNuove.Cells(rigaScrittura, 6).NumberFormat = "@"
+        wsNuove.Cells(rigaScrittura, 7).NumberFormat = "@"
+        wsNuove.Cells(rigaScrittura, 10).NumberFormat = "@"
+        wsNuove.Cells(rigaScrittura, 11).NumberFormat = "@"
+
+        wsNuove.Cells(rigaScrittura, 1).Value = "Caricare"
+        wsNuove.Cells(rigaScrittura, 2).Value = contactIdN
+        wsNuove.Cells(rigaScrittura, 3).Value = nomeN
+        wsNuove.Cells(rigaScrittura, 4).Value = tipoN
+        wsNuove.Cells(rigaScrittura, 5).Value = formaN
+        wsNuove.Cells(rigaScrittura, 6).Value = "'" & vatN
+        wsNuove.Cells(rigaScrittura, 7).Value = "'" & vatN
+        wsNuove.Cells(rigaScrittura, 8).Value = LOCALITA_DEFAULT_NA
+        wsNuove.Cells(rigaScrittura, 9).Value = TIPO_RAPPORTO_DEFAULT_NA
+        wsNuove.Cells(rigaScrittura, 10).Value = "'" & MASTRO_CONTABILE_DEFAULT_NA
+        wsNuove.Cells(rigaScrittura, 11).Value = "'" & CATEGORIA_CONTABILE_DEFAULT_NA
+        wsNuove.Cells(rigaScrittura, 12).Value = CODICE_IVA_DEFAULT_AZIENDA_NON_MAPPATA
+        wsNuove.Cells(rigaScrittura, 13).Value = CONTO_RICAVO_DEFAULT_MAPPATURA
+        wsNuove.Cells(rigaScrittura, 14).Value = CODICE_PAGAMENTO_DEFAULT_MAPPATURA
+        wsNuove.Cells(rigaScrittura, 15).Value = cognomePersona
+        wsNuove.Cells(rigaScrittura, 16).Value = nomePersona
+        wsNuove.Cells(rigaScrittura, 17).Value = ""
+        rigaScrittura = rigaScrittura + 1
+    Next itm
+
+    AggiornaNuoveAziende = nuovi.Count
+End Function
+
+' =======================================================================
+' 3) CARICA
+' =======================================================================
+
+' "Mappature" (Foglio6) e' uno specchio vivo dei dati pubblicati da
+' Infinity (query zsys_qelenco_clienti_webservices_TabularQuery - vedi
+' Modulo5_LecturaAnagrafiche.bas), ripopolato per intero da ogni
+' "Aggiorna" (vedi AggiornaMappatureDaInfinity sotto). 15 colonne:
+'   1  COCOMPANYID   2 COTITLE   3 COTITLEADD (non usato per il matching)
+'   4  COFORGIU      5 COIVA     6 COFISCALCODE
+'   7  COSURNAME     8 CONAME    9 ANTIPCON
+'   10 ANCODICE (codice interno Infinity del rapporto - usato SOLO per
+'      verificare che il cliente sia mappato, vedi MappaturaCompleta;
+'      dal 14/12/2026 NON si usa piu' per MVCODCON nei documenti, vedi
+'      nota in testa al modulo e XmlAddDocumento)
+'   11 ANDESCRI
+'   12 AN__NOTE (nota "TravelSpirit: <Contact id>" - UNICO campo usato per
+'      risolvere il Contact id, sia Aziende sia Persone)
+'   13 Codice IVA (ANCODIVA)  14 Codice Pagamento (ANCODPAG)
+'   15 Conto Contabile Ricavo (MVCONTRO)
+' Questi ultimi 3 sono pubblicati direttamente da Infinity: se un
+' rapporto non ha un valore, la cella resta vuota (si corregge
+' direttamente in Infinity, non qui).
+Private Sub CaricaMappature(ByRef dizPerId As Object, ByRef dizPerVat As Object)
+    Set dizPerId = CreateObject("Scripting.Dictionary")
+    Set dizPerVat = CreateObject("Scripting.Dictionary")
+    Dim lastRow As Long
+    lastRow = UltimaRiga(Foglio6)
+    If lastRow < 2 Then Exit Sub
+    Dim arr As Variant
+    arr = Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(lastRow, 15)).Value
+    Dim r As Long
+    Dim contactIdRiga As String, vatRiga As String
+    Dim info As Variant
+    For r = 1 To UBound(arr, 1)
+        ' info = Array(codCliente=ANCODICE, codIva, conto, codPag)
+        info = Array(Trim$(CStr(arr(r, 10))), Trim$(CStr(arr(r, 13))), Trim$(CStr(arr(r, 15))), Trim$(CStr(arr(r, 14))))
+
+        contactIdRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
+        If Len(contactIdRiga) > 0 Then
+            Dim kId As String
+            kId = LCase$(contactIdRiga)
+            If Not dizPerId.Exists(kId) Then dizPerId.Add kId, info
+        End If
+
+        ' VAT: COIVA, con fallback su COFISCALCODE se vuota (es. Persone
+        ' senza Partita IVA ma con Codice Fiscale).
+        vatRiga = Trim$(CStr(arr(r, 5)))
+        If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
+        If Len(vatRiga) > 0 Then
+            Dim kVat As String
+            kVat = LCase$(vatRiga)
+            If Not dizPerVat.Exists(kVat) Then dizPerVat.Add kVat, info
+        End If
+    Next r
+End Sub
+
+' Estrae il Contact id TravelSpirit dal campo AN__NOTE di un rapporto,
+' formato "TravelSpirit: <Contact id>" (vedi PREFISSO_NOTA in
+' Modulo3_NuoveAziende.bas - tenere i due allineati se il formato cambia).
+' Ritorna "" se la nota non corrisponde al formato (vuota, o valorizzata
+' manualmente con un altro contenuto) - la riga semplicemente non
+' partecipa al matching per Contact id (puo' ancora farlo per VAT number).
+Private Function EstraiContactIdDaNota(ByVal nota As String) As String
+    Const PREFISSO As String = "TravelSpirit:"
+    Dim s As String
+    s = Trim$(nota)
+    If Len(s) = 0 Then
+        EstraiContactIdDaNota = ""
+        Exit Function
+    End If
+    If LCase$(Left$(s, Len(PREFISSO))) = LCase$(PREFISSO) Then
+        EstraiContactIdDaNota = Trim$(Mid$(s, Len(PREFISSO) + 1))
+    Else
+        EstraiContactIdDaNota = ""
+    End If
+End Function
+
+' Richiamata da Aggiorna (e, dal 14/12/2026, anche da
+' Modulo3_NuoveAziende.bas/CaricaNuoveAziende subito dopo un caricamento
+' riuscito): interroga Infinity (OttieniTuttiContattiArray,
+' Modulo5_LecturaAnagrafiche.bas - solo rapporti cliente, ANTIPCON="C") e
+' ripopola per intero "Mappature" con le 15 colonne descritte sopra.
+' Ritorna il numero di righe scritte (>= 0), oppure -1 se l'interrogazione
+' e' fallita (rete, credenziali, SOAP Fault) - in quel caso "Mappature"
+' NON viene toccata, e l'errore si registra nel foglio "Log" (tipo "Log
+' Aggiornamento Anagrafiche"). Resa Public (prima Private) perche' ora
+' richiamata anche da un altro modulo.
+Public Function AggiornaMappatureDaInfinity() As Long
+    Dim arrNuovo As Variant
+    On Error GoTo ErroreInfinity
+    Application.StatusBar = "Interrogazione anagrafiche/rapporti Infinity in corso..."
+    arrNuovo = OttieniTuttiContattiArray()
+    On Error GoTo 0
+    Application.StatusBar = False
+
+    Dim intestazioni As Variant
+    intestazioni = Array("COCOMPANYID", "COTITLE", "COTITLEADD", "COFORGIU", "COIVA", "COFISCALCODE", _
+                          "COSURNAME", "CONAME", "ANTIPCON", "ANCODICE", "ANDESCRI", "AN__NOTE", _
+                          "Codice IVA", "Codice Pagamento", "Conto Contabile Ricavo")
+    Dim lastColFog As Long
+    lastColFog = UBound(intestazioni) + 1
+    Foglio6.Range(Foglio6.Cells(1, 1), Foglio6.Cells(1, lastColFog)).Value = intestazioni
+    Foglio6.Rows(1).Font.Bold = True
+
+    Dim lastRowVecchio As Long
+    lastRowVecchio = UltimaRiga(Foglio6)
+    If lastRowVecchio > 1 Then
+        Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(lastRowVecchio, lastColFog)).ClearContents
+    End If
+
+    If IsEmpty(arrNuovo) Then
+        RegistraLog "Log Aggiornamento Anagrafiche", "", "zsys_qelenco_clienti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", "0 righe ricevute da Infinity (ANTIPCON=C)."
+        AggiornaMappatureDaInfinity = 0
+        Exit Function
+    End If
+
+    Dim nRighe As Long
+    nRighe = UBound(arrNuovo, 1)
+    Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(1 + nRighe, lastColFog)).Value = arrNuovo
+    Foglio6.Columns("A:O").AutoFit
+
+    RegistraLog "Log Aggiornamento Anagrafiche", "", "zsys_qelenco_clienti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", nRighe & " righe ricevute da Infinity (incluso Codice IVA/Codice Pagamento/Conto Contabile Ricavo) e scritte in 'Mappature'."
+    AggiornaMappatureDaInfinity = nRighe
+    Exit Function
+
+ErroreInfinity:
+    Application.StatusBar = False
+    RegistraLog "Log Aggiornamento Anagrafiche", "", "zsys_qelenco_clienti_webservices_TabularQuery", "-", "-", "-", "-", "-", "ERRORE", Err.Description
+    AggiornaMappatureDaInfinity = -1
+End Function
+
+' Dizionario chiave = ANCODICE (codice rapporto Infinity, = MVCODCON nei
+' documenti) -> Array(contactId, contactName, contactVat), costruito da
+' "Mappature". Usato da RicostruisciBaseConsolidataDaInfinity per
+' risalire da MVCODCON al cliente TravelSpirit di ogni documento.
+Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
+    Set dizPerCodice = CreateObject("Scripting.Dictionary")
+    Dim lastRow As Long
+    lastRow = UltimaRiga(Foglio6)
+    If lastRow < 2 Then Exit Sub
+    Dim arr As Variant
+    arr = Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(lastRow, 15)).Value
+    Dim r As Long
+    For r = 1 To UBound(arr, 1)
+        Dim codiceRiga As String
+        codiceRiga = Trim$(CStr(arr(r, 10)))
+        If Len(codiceRiga) > 0 Then
+            Dim contactIdRiga As String
+            contactIdRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
+
+            Dim nomeRiga As String, titoloRiga As String
+            titoloRiga = Trim$(CStr(arr(r, 2)))
+            If Len(titoloRiga) > 0 Then
+                nomeRiga = titoloRiga
+            Else
+                nomeRiga = Trim$(Trim$(CStr(arr(r, 8))) & " " & Trim$(CStr(arr(r, 7))))   ' Nome Cognome (Persona)
+            End If
+
+            Dim vatRiga As String
+            vatRiga = Trim$(CStr(arr(r, 5)))
+            If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
+
+            Dim kCodice As String
+            kCodice = LCase$(codiceRiga)
+            If Not dizPerCodice.Exists(kCodice) Then
+                dizPerCodice.Add kCodice, Array(contactIdRiga, nomeRiga, vatRiga)
+            End If
+        End If
+    Next r
+End Sub
+
+' Divide MVDESART (scritto da XmlAddDocumento come tripName & " - Booking
+' " & bookingNr) tornando a Trip name/Booking Nr separati. Usa l'ultima
+' occorrenza del separatore, cosi' un Trip name che lo contenesse per
+' caso non rompe il parsing. Se il separatore non si trova (MVDESART
+' modificato a mano in Infinity), tripNameOut = MVDESART intero.
+Private Sub SpezzaDesart(ByVal desart As String, ByRef tripNameOut As String, ByRef bookingNrOut As String)
+    Const SEP As String = " - Booking "
+    Dim pos As Long
+    pos = InStrRev(desart, SEP)
+    If pos > 0 Then
+        tripNameOut = Left$(desart, pos - 1)
+        bookingNrOut = Mid$(desart, pos + Len(SEP))
+    Else
+        tripNameOut = desart
+        bookingNrOut = ""
+    End If
+End Sub
+
+' Scrive in Foglio5 l'intestazione completa: colonna 1 = "Chiave",
+' colonne 2-10 = le 9 colonne dati di Base TP (stessi header), colonna
+' 11 = "Codice IVA", colonne 12-36 = i 25 campi grezzi di Infinity
+' (stesso ordine di CampiTabularDocumenti in Modulo6_LecturaDocumenti.bas),
+' con un nome piu' leggibile tra parentesi. Richiamata a ogni
+' ricostruzione, cosi' l'intestazione resta sempre coerente col layout.
+Private Sub ScriviIntestazioneConsolidata()
+    Foglio5.Cells(1, 1).Value = "Chiave"
+
+    Dim headerTP As Variant
+    headerTP = Array("Document id", "Document date", "Document currency", "Total (excl. VAT)", _
+                      "Contact id", "Contact name", "Contact VAT number", "Trip name", "Booking Nr. (order_number)")
+    Dim i As Long
+    For i = 0 To UBound(headerTP)
+        Foglio5.Cells(1, i + 1 + OFFSET_CONSOLIDATA).Value = headerTP(i)
+    Next i
+
+    Foglio5.Cells(1, COL_CODICE_IVA_CONSOLIDATA).Value = "Codice IVA"
+
+    Dim nomiCampi As Variant, descrizioni As Variant
+    nomiCampi = Array("MVSERIAL_K", "MVTIPDOC", "MVFLVEAC", "MVCLADOC", "MVNUMDOC", _
+                       "MVDATDOC", "MVDATREG", "MVALFDOC", "MVTIPSOG", "MVTIPCON", _
+                       "MVCODCON", "MVDATCIV", "MVCODVAL", "MVCODPAG", "MVFLPROV", _
+                       "CPROWNUM_K", "MVNUMRIF_K", "MVCODICE", "MVDESART", "MVQTAMOV", _
+                       "MVPREZZO", "MVSCONT1", "MVSCONT2", "MVCODIVA", "MVCONTRO")
+    descrizioni = Array("Codice univoco documento (chiave)", "Causale documento", "Tipo movimento (V/A)", _
+                         "Classe documento", "Numero documento", "Data documento", "Data registrazione", _
+                         "Serie alfanumerica", "Tipo soggetto", "Tipo conto (C/F)", "Codice cliente Infinity", _
+                         "Data competenza IVA", "Codice valuta", "Codice pagamento", "Provvisorio/Confermato", _
+                         "Numero riga", "Riferimento interno", "Codice articolo/servizio", "Descrizione riga", _
+                         "Quantita'", "Prezzo unitario", "Sconto 1 (%)", "Sconto 2 (%)", "Codice IVA riga", _
+                         "Conto contabile ricavo")
+
+    For i = 0 To UBound(nomiCampi)
+        Foglio5.Cells(1, COL_PRIMO_CAMPO_INFINITY + i).Value = nomiCampi(i) & " (" & descrizioni(i) & ")"
+    Next i
+
+    Foglio5.Rows(1).Font.Bold = True
+End Sub
+
+' Ricostruisce per intero "Base Consolidata" (Foglio5) scaricando
+' direttamente da Infinity tutti i documenti (OttieniTuttiDocumentiArray,
+' nessun filtro - Modulo6_LecturaDocumenti.bas) e incrociandoli con
+' "Mappature" (via CaricaMappaturaPerCodice) per risolvere il cliente di
+' ogni documento. Nessun documento viene scartato: se il MVCODCON non
+' risolve a un Contact id reale, si usa un fallback "?" & MVCODCON come
+' Contact id (Contact name/VAT restano vuoti), cosi' la riga resta unica
+' e visibile per indagare, invece di sparire senza traccia.
+Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) As Long
+    If nRigheMappatura < 0 Then
+        RicostruisciBaseConsolidataDaInfinity = -1
+        Exit Function
+    End If
+
+    Dim arrDoc As Variant
+    On Error GoTo ErroreInfinityDoc
+    Application.StatusBar = "Interrogazione documenti Infinity in corso..."
+    arrDoc = OttieniTuttiDocumentiArray()
+    On Error GoTo 0
+    Application.StatusBar = False
+
+    Dim dizCodice As Object
+    CaricaMappaturaPerCodice dizCodice
+
+    SvuotaTabella Foglio5
+    ScriviIntestazioneConsolidata
+
+    If IsEmpty(arrDoc) Then
+        RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", "0 documenti ricevuti da Infinity."
+        RicostruisciBaseConsolidataDaInfinity = 0
+        Exit Function
+    End If
+
+    ' colonne fisse di arrDoc (stesso ordine di CampiTabularDocumenti in
+    ' Modulo6_LecturaDocumenti.bas)
+    Const COLDOC_MVNUMDOC As Long = 5
+    Const COLDOC_MVDATDOC As Long = 6
+    Const COLDOC_MVCODCON As Long = 11
+    Const COLDOC_MVCODVAL As Long = 13
+    Const COLDOC_MVDESART As Long = 19
+    Const COLDOC_MVPREZZO As Long = 21
+    Const COLDOC_MVCODIVA As Long = 24
+
+    Dim righeOut As Collection
+    Set righeOut = New Collection
+    Dim rIn As Long
+    Dim nRisolti As Long
+
+    For rIn = 1 To UBound(arrDoc, 1)
+        Dim mvCodCon As String
+        mvCodCon = Trim$(CStr(arrDoc(rIn, COLDOC_MVCODCON)))
+        Dim trovato As Boolean
+        trovato = False
+        Dim contactId As String, contactName As String, contactVat As String
+        contactId = "": contactName = "": contactVat = ""
+        If Len(mvCodCon) > 0 Then
+            Dim kCodice As String
+            kCodice = LCase$(mvCodCon)
+            If dizCodice.Exists(kCodice) Then
+                Dim infoCliente As Variant
+                infoCliente = dizCodice(kCodice)
+                contactId = CStr(infoCliente(0))
+                If Len(contactId) > 0 Then
+                    contactName = CStr(infoCliente(1))
+                    contactVat = CStr(infoCliente(2))
+                    trovato = True
+                End If
+            End If
+        End If
+
+        Dim contactIdChiave As String
+        If trovato Then
+            contactIdChiave = contactId
+            nRisolti = nRisolti + 1
+        Else
+            contactIdChiave = "?" & mvCodCon   ' fallback: MVCODCON grezzo, marcato "?" - non e' un vero Contact id
+        End If
+
+        Dim rigaArr(1 To COL_ULTIMO_CAMPO_INFINITY) As Variant
+        Dim docId As String
+        docId = Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC)))
+        rigaArr(1) = docId & "|" & contactIdChiave
+        rigaArr(2) = docId
+        rigaArr(3) = arrDoc(rIn, COLDOC_MVDATDOC)
+        rigaArr(4) = arrDoc(rIn, COLDOC_MVCODVAL)
+        rigaArr(5) = arrDoc(rIn, COLDOC_MVPREZZO)
+        rigaArr(6) = contactIdChiave
+        rigaArr(7) = contactName
+        rigaArr(8) = contactVat
+        Dim tripName As String, bookingNr As String
+        SpezzaDesart CStr(arrDoc(rIn, COLDOC_MVDESART)), tripName, bookingNr
+        rigaArr(9) = tripName
+        rigaArr(10) = bookingNr
+        rigaArr(COL_CODICE_IVA_CONSOLIDATA) = arrDoc(rIn, COLDOC_MVCODIVA)
+
+        ' Colonne 12-36: TUTTI i 25 campi grezzi ricevuti da Infinity per
+        ' questo documento, nello stesso ordine di CampiTabularDocumenti.
+        Dim cCampo As Long
+        For cCampo = 1 To N_CAMPI_DOCUMENTI_INFINITY
+            rigaArr(COL_CODICE_IVA_CONSOLIDATA + cCampo) = arrDoc(rIn, cCampo)
+        Next cCampo
+
+        righeOut.Add rigaArr
+    Next rIn
+
+    If righeOut.Count > 0 Then
+        Dim arrFinal() As Variant
+        ReDim arrFinal(1 To righeOut.Count, 1 To COL_ULTIMO_CAMPO_INFINITY)
+        Dim rr As Long, cc As Long, itemArr As Variant
+        rr = 0
+        For Each itemArr In righeOut
+            rr = rr + 1
+            For cc = 1 To COL_ULTIMO_CAMPO_INFINITY
+                arrFinal(rr, cc) = itemArr(cc)
+            Next cc
+        Next itemArr
+        Foglio5.Range(Foglio5.Cells(2, 1), Foglio5.Cells(1 + righeOut.Count, COL_ULTIMO_CAMPO_INFINITY)).Value = arrFinal
+    End If
+
+    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", UBound(arrDoc, 1) & " documenti ricevuti da Infinity, tutti scritti in 'Base Consolidata' (" & nRisolti & " con Contact id risolto, " & (righeOut.Count - nRisolti) & " con MVCODCON non mappato/AN__NOTE non ancora valorizzato - Contact id di fallback '?MVCODCON')."
+    RicostruisciBaseConsolidataDaInfinity = righeOut.Count
+    Exit Function
+
+ErroreInfinityDoc:
+    Application.StatusBar = False
+    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "ERRORE", Err.Description
+    RicostruisciBaseConsolidataDaInfinity = -1
+End Function
+
+' Rimuove, se presente, il prefisso alfabetico di nazione (2 lettere, es.
+' "IT") da una Partita IVA, SOLO se il resto e' interamente numerico -
+' stesso criterio di EstraiNazioneDaCodice in Modulo3_NuoveAziende.bas.
+Private Function NormalizzaPartitaIva(ByVal vat As String) As String
+    Dim s As String
+    s = Trim$(vat)
+    If Len(s) >= 3 Then
+        Dim prefisso As String, resto As String
+        prefisso = UCase$(Left$(s, 2))
+        resto = Mid$(s, 3)
+        If prefisso Like "[A-Z][A-Z]" And resto Like String$(Len(resto), "#") And Len(resto) > 0 Then
+            Do While Len(resto) > 1 And Left$(resto, 1) = "0"
+                resto = Mid$(resto, 2)
+            Loop
+            NormalizzaPartitaIva = resto
+            Exit Function
+        End If
+    End If
+    NormalizzaPartitaIva = s
+End Function
+
+' Cerca la mappatura corretta per un documento, dati il suo Contact id e
+' il suo Contact VAT number (presi dal documento, non dalla mappatura):
+'   - se "vat" non e' vuoto: cerca SOLO per VAT (ignora il Contact id);
+'   - se "vat" e' vuoto: cerca per Contact id.
+' Nessun fallback incrociato: se si cerca per VAT e non si trova, non si
+' ritenta per Contact id - e' considerato caso di cliente nuovo.
+Private Function TrovaMappatura(contactId As String, vat As String, dizPerId As Object, dizPerVat As Object, ByRef infoOut As Variant) As Boolean
+    Dim vatTrim As String
+    vatTrim = NormalizzaPartitaIva(vat)
+    If Len(vatTrim) > 0 Then
+        Dim kVat As String
+        kVat = LCase$(vatTrim)
+        If dizPerVat.Exists(kVat) Then
+            infoOut = dizPerVat(kVat)
+            TrovaMappatura = True
+        Else
+            TrovaMappatura = False
+        End If
+    Else
+        Dim kId As String
+        kId = LCase$(Trim$(contactId))
+        If dizPerId.Exists(kId) Then
+            infoOut = dizPerId(kId)
+            TrovaMappatura = True
+        Else
+            TrovaMappatura = False
+        End If
+    End If
+End Function
+
+' Ritorna True se la mappatura ha il codice obbligatorio per generare il
+' documento (Codice Cliente). Il Codice IVA (a livello di documento, non
+' di mappatura) si valida a parte in Carica.
+Private Function MappaturaCompleta(info As Variant) As Boolean
+    If Len(Trim$(CStr(info(0)))) = 0 Or Trim$(CStr(info(0))) = PLACEHOLDER_MAPPATURA Then
+        MappaturaCompleta = False
+    Else
+        MappaturaCompleta = True
+    End If
+End Function
+
+' Applica un default locale (NON scritto in 'Mappature', solo usato per
+' generare il documento corrente) a Conto Contabile Ricavo/Codice Pagamento
+' quando Infinity non li ha ancora valorizzati per questo rapporto (tipico di
+' un cliente appena onboardato, prima del suo primo documento). Il Codice
+' Cliente (indice 0) non si tocca mai qui.
+Private Function ApplicaDefaultMappatura(info As Variant) As Variant
+    Dim infoOut(0 To 3) As Variant
+    infoOut(0) = info(0)
+    infoOut(1) = info(1)
+    If Len(Trim$(CStr(info(2)))) = 0 Then
+        infoOut(2) = CONTO_RICAVO_DEFAULT_MAPPATURA
+    Else
+        infoOut(2) = info(2)
+    End If
+    If Len(Trim$(CStr(info(3)))) = 0 Then
+        infoOut(3) = CODICE_PAGAMENTO_DEFAULT_MAPPATURA
+    Else
+        infoOut(3) = info(3)
+    End If
+    ApplicaDefaultMappatura = infoOut
+End Function
+
+Sub Carica()
+    ResetCacheColonne
+    Dim colDocId As Long, colContactName As Long
+    colDocId = TrovaCol(Foglio4, KEY_HEADER_1)
+    colContactName = TrovaCol(Foglio4, KEY_HEADER_2)
+
+    Dim cartella As String
+    cartella = Environ$("USERPROFILE") & Application.PathSeparator & CFG_SOTTOCARTELLA_OUTPUT
+    If Right$(cartella, 1) <> Application.PathSeparator Then cartella = cartella & Application.PathSeparator
+
+    If Len(Dir$(cartella, vbDirectory)) = 0 Then
+        MsgBox "La cartella configurata per gli XML non esiste su questo computer:" & vbCrLf & vbCrLf & _
+               cartella & vbCrLf & vbCrLf & _
+               "Probabile causa: OneDrive non e' sincronizzato (o sincronizzato con un altro utente/percorso) su questa macchina." & vbCrLf & _
+               "Verifica la sincronizzazione di OneDrive, poi riprova. Operazione annullata, nessun file e' stato generato.", vbCritical
+        Exit Sub
+    End If
+
+    On Error GoTo PuliziaCarica
+    ModoVeloce True
+
+    Dim xmlDoc As String
+    xmlDoc = "<?xml version=""1.0"" encoding=""UTF-8""?>" & vbCrLf & "<ZSYS_DOCUMENTI applicationId=""ZS001"">" & vbCrLf
+
+    ' Gli incassi (ZSYS_INCASSI) NON si generano da qui: amministrazione
+    ' li gestisce con un flusso di lavoro separato.
+
+    Dim dizPerId As Object, dizPerVat As Object
+    CaricaMappature dizPerId, dizPerVat
+
+    Dim nDocumenti As Long
+    Dim nSaltatiNuovi As Long, nSaltatiMod As Long
+
+    ' =============== 1) BASE NUOVI: righe marcate "Caricare" ===============
+    Dim colCaricare As Long
+    colCaricare = 1
+    Dim lastRowNuovi As Long: lastRowNuovi = UltimaRiga(Foglio2)
+    Dim r As Long
+    Dim righeDaCancellareNuovi As Object: Set righeDaCancellareNuovi = CreateObject("Scripting.Dictionary")
+
+    If lastRowNuovi >= 2 Then
+        For r = 2 To lastRowNuovi
+            If LCase$(Trim$(CStr(Foglio2.Cells(r, colCaricare).Value))) = "caricare" Then
+                Dim contactIdNuovo As String, vatNuovo As String
+                Dim infoNuovo As Variant, trovatoNuovo As Boolean
+                contactIdNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, KEY_HEADER_CLIENTE))
+                vatNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, HEADER_CONTACT_VAT))
+                trovatoNuovo = TrovaMappatura(contactIdNuovo, vatNuovo, dizPerId, dizPerVat, infoNuovo)
+                If trovatoNuovo Then infoNuovo = ApplicaDefaultMappatura(infoNuovo)
+
+                Dim codIvaDocNuovo As String
+                codIvaDocNuovo = Trim$(CStr(Foglio2.Cells(r, COL_CODICE_IVA_NUOVI).Value))
+
+                If Not trovatoNuovo Then
+                    nSaltatiNuovi = nSaltatiNuovi + 1
+                ElseIf Not MappaturaCompleta(infoNuovo) Then
+                    nSaltatiNuovi = nSaltatiNuovi + 1
+                ElseIf Len(codIvaDocNuovo) = 0 Then
+                    nSaltatiNuovi = nSaltatiNuovi + 1
+                Else
+                    xmlDoc = xmlDoc & XmlAddDocumento(Foglio2, r, OFFSET_NUOVI, "Add_", infoNuovo, codIvaDocNuovo, contactIdNuovo)
+                    nDocumenti = nDocumenti + 1
+                    righeDaCancellareNuovi.Add r, True
+                End If
+            End If
+        Next r
+    End If
+
+    ' =============== 2) BASE MODIFICHE: righe "Modificata" marcate "Si" ===============
+    Dim colCaricaMod As Long, colVersione As Long
+    colCaricaMod = 1: colVersione = 2
+    Dim lastRowMod As Long: lastRowMod = UltimaRiga(Foglio3)
+    Dim righeDaCancellareMod As Object: Set righeDaCancellareMod = CreateObject("Scripting.Dictionary")
+
+    If lastRowMod >= 2 Then
+        For r = 2 To lastRowMod
+            If Trim$(CStr(Foglio3.Cells(r, colVersione).Value)) = "Modificata" Then
+                If LCase$(Trim$(CStr(Foglio3.Cells(r, colCaricaMod).Value))) = "si" Then
+                    Dim contactIdMod As String, vatMod As String
+                    Dim infoMod As Variant, trovatoMod As Boolean
+                    contactIdMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, KEY_HEADER_CLIENTE))
+                    vatMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, HEADER_CONTACT_VAT))
+                    trovatoMod = TrovaMappatura(contactIdMod, vatMod, dizPerId, dizPerVat, infoMod)
+                    If trovatoMod Then infoMod = ApplicaDefaultMappatura(infoMod)
+
+                    Dim codIvaDocMod As String
+                    codIvaDocMod = Trim$(CStr(Foglio3.Cells(r, COL_CODICE_IVA_MODIFICHE).Value))
+
+                    If Not trovatoMod Then
+                        nSaltatiMod = nSaltatiMod + 1
+                    ElseIf Not MappaturaCompleta(infoMod) Then
+                        nSaltatiMod = nSaltatiMod + 1
+                    ElseIf Len(codIvaDocMod) = 0 Then
+                        nSaltatiMod = nSaltatiMod + 1
+                    Else
+                        xmlDoc = xmlDoc & XmlAddDocumento(Foglio3, r, OFFSET_MODIFICHE, "Update_", infoMod, codIvaDocMod, contactIdMod)
+                        nDocumenti = nDocumenti + 1
+                        righeDaCancellareMod.Add r, True
+                        If r - 1 >= 2 Then righeDaCancellareMod.Add r - 1, True
+                    End If
+                End If
+            End If
+        Next r
+    End If
+
+    If nDocumenti = 0 Then
+        ModoVeloce False
+        If nSaltatiNuovi + nSaltatiMod > 0 Then
+            MsgBox "Nessun documento caricato: le " & (nSaltatiNuovi + nSaltatiMod) & _
+                   " righe marcate non hanno (ancora) una mappatura cliente completa, o manca il Codice IVA del documento.", vbExclamation
+        Else
+            MsgBox "Nessuna riga marcata 'Caricare' / 'Si'. Niente da caricare.", vbExclamation
+        End If
+        Exit Sub
+    End If
+
+    xmlDoc = xmlDoc & "</ZSYS_DOCUMENTI>"
+
+    Dim ts As String
+    ts = Format(Now, "yyyymmdd_hhmmss")
+    ScriviFile cartella & "ZSYS_DOCUMENTI_" & ts & ".xml", xmlDoc
+
+    CancellaRigheSegnate Foglio2, righeDaCancellareNuovi
+    CancellaRigheSegnate Foglio3, righeDaCancellareMod
+
+    Foglio1.Range("H19").Value = "0 nuovi / 0 modifiche"
+
+    ModoVeloce False
+
+    Dim msgSaltati As String
+    If nSaltatiNuovi + nSaltatiMod > 0 Then
+        msgSaltati = vbCrLf & vbCrLf & "ATTENZIONE: " & (nSaltatiNuovi + nSaltatiMod) & _
+            " righe NON sono state caricate (clienti senza mappatura completa, o Codice IVA del documento vuoto) " & _
+            "e sono rimaste in Base Nuovi/Modifiche in attesa."
+    End If
+
+    MsgBox "Caricamento completato:" & vbCrLf & _
+           "Documenti generati: " & nDocumenti & " (XML in " & cartella & ")" & vbCrLf & _
+           "'Base Consolidata' si aggiorna da Infinity: esegui 'Aggiorna' per vederli riflessi li'." & _
+           msgSaltati, vbInformation
+    Exit Sub
+
+PuliziaCarica:
+    ModoVeloce False
+    MsgBox "Si e' verificato un errore durante il caricamento: " & Err.Description, vbCritical
+End Sub
+
+' Legge il valore di una colonna dati (per nome header di Base TP) da una
+' riga di Base Nuovi/Modifiche. Solo per le 9 colonne che vengono da Base
+' TP - il Codice IVA documento-livello si legge per posizione fissa
+' (COL_CODICE_IVA_*), non ha un header su Base TP.
+Private Function ValoreHeader(ws As Worksheet, r As Long, offset As Long, headerName As String) As Variant
+    Dim colTP As Long
+    colTP = TrovaCol(Foglio4, headerName)
+    If colTP = 0 Then
+        ValoreHeader = ""
+    Else
+        ValoreHeader = ws.Cells(r, colTP + offset).Value
+    End If
+End Function
+
+' Formatta un numero per l'XML SOAP, indipendentemente da quale sia il
+' separatore decimale usato nel dato di origine (punto o virgola) e senza
+' assumere a priori una convenzione.
+Private Function NumeroSicuro(v As Variant) As Double
+    Dim s As String
+    s = Trim$(CStr(v))
+
+    Dim posPunto As Long, posVirgola As Long
+    posPunto = InStrRev(s, ".")
+    posVirgola = InStrRev(s, ",")
+
+    If posPunto > 0 And posVirgola > 0 Then
+        If posPunto > posVirgola Then
+            ' il punto e' l'ultimo simbolo -> e' il decimale, la virgola
+            ' e' il separatore delle migliaia da eliminare
+            s = Replace(s, ",", "")
+        Else
+            ' la virgola e' l'ultimo simbolo -> e' il decimale, il punto
+            ' e' il separatore delle migliaia da eliminare
+            s = Replace(s, ".", "")
+            s = Replace(s, ",", ".")
+        End If
+    ElseIf posVirgola > 0 Then
+        ' solo virgola: e' il separatore decimale (convenzione europea)
+        s = Replace(s, ",", ".")
+    End If
+    ' solo punto, o nessun separatore: gia' nel formato giusto (punto
+    ' decimale, o numero intero) - non si tocca nulla.
+
+    On Error Resume Next
+    NumeroSicuro = CDbl(s)
+    On Error GoTo 0
+End Function
+
+Private Function FormatDataISO(v As Variant) As String
+    On Error GoTo Fallback
+    If Len(Trim$(CStr(v))) = 0 Then
+        FormatDataISO = ""
+    Else
+        FormatDataISO = Format(CDate(v), "yyyy-mm-dd")
+    End If
+    Exit Function
+Fallback:
+    FormatDataISO = CStr(v)
+End Function
+
+' Parsing di una data in formato ISO "yyyy-mm-dd" con DateSerial (non
+' CDate su stringa, che dipende dalle impostazioni regionali di Windows).
+Private Function DataDaISO(ByVal iso As String) As Date
+    Dim parti() As String
+    parti = Split(iso, "-")
+    DataDaISO = DateSerial(CInt(parti(0)), CInt(parti(1)), CInt(parti(2)))
+End Function
+
+' Formatta un importo per l'XML SOAP con PUNTO come separatore decimale
+' SEMPRE, indipendentemente dalle impostazioni regionali di Windows
+' (altrimenti su macchine con impostazioni italiane Format userebbe la
+' virgola, e Infinity - che si aspetta il punto - leggerebbe 0).
+Private Function ImportoXml(ByVal v As Double) As String
+    Dim s As String
+    s = Format(v, "0.00")
+    s = Replace(s, ",", ".")
+    ImportoXml = s
+End Function
+
+Private Function XmlEsc(ByVal s As String) As String
+    s = Replace(s, "&", "&amp;")
+    s = Replace(s, "<", "&lt;")
+    s = Replace(s, ">", "&gt;")
+    s = Replace(s, """", "&quot;")
+    XmlEsc = s
+End Function
+
+' Costruisce il blocco Add_ZSYS_DOCUMENTI / Update_ZSYS_DOCUMENTI per una
+' riga di Base Nuovi o Base Modifiche.
+' 'info' = Array(codCliente_interno[non piu' usato per MVCODCON, vedi
+'          sotto - resta solo per Conto/Codice Pagamento], codIva_mapatura
+'          [non usato], conto, codPag)
+' 'codIva' = Codice IVA A LIVELLO DI DOCUMENTO (colonna COL_CODICE_IVA_*),
+'            quello che va nel XML.
+' 'contactIdRiga' = Contact id TravelSpirit della riga (Base Nuovi/
+'            Modifiche), usato per ricostruire il codice ESTERNO del
+'            cliente ("TP" & contactId) da passare in MVCODCON.
+Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azione As String, info As Variant, codIva As String, contactIdRiga As String) As String
+    Dim docId As String, docDate As String, valuta As String, importoTot As String
+    Dim nomeAzienda As String, tripName As String, bookingNr As String
+    docId = CStr(ValoreHeader(ws, r, offset, "Document id"))
+    docDate = FormatDataISO(ValoreHeader(ws, r, offset, "Document date"))
+    valuta = CStr(ValoreHeader(ws, r, offset, "Document currency"))
+    importoTot = ImportoXml(NumeroSicuro(ValoreHeader(ws, r, offset, "Total (excl. VAT)")))
+    nomeAzienda = CStr(ValoreHeader(ws, r, offset, "Contact name"))
+    tripName = CStr(ValoreHeader(ws, r, offset, "Trip name"))
+    bookingNr = CStr(ValoreHeader(ws, r, offset, "Booking Nr. (order_number)"))
+
+    Dim conto As String, codPag As String
+    conto = info(2): codPag = info(3)
+
+    ' MVCODCON = codice ESTERNO ("TP" & Contact id), non il codice interno
+    ' di "Mappature" - vedi nota 14/12/2026 sopra.
+    Dim codCliente As String
+    codCliente = PREFISSO_CODICE_ESTERNO & Trim$(contactIdRiga)
+
+    ' Competenza IVA (MVDATCIV) = Data di registrazione + 1 mese, solo se
+    ' il Causale e' PREF7 (DateAdd gestisce correttamente i mesi corti:
+    ' 31/01 -> 28/02 o 29/02, mai 03/03).
+    Dim dataCompetenzaIva As String
+    If CFG_MVTIPDOC = "PREF7" And Len(docDate) > 0 Then
+        dataCompetenzaIva = Format(DateAdd("m", 1, DataDaISO(docDate)), "yyyy-mm-dd")
+    Else
+        dataCompetenzaIva = docDate
+    End If
+
+    Dim s As String
+    s = s & "  <!-- cliente: " & XmlEsc(nomeAzienda) & " -->" & vbCrLf
+    s = s & "  <" & azione & "ZSYS_DOCUMENTI" & vbCrLf
+    s = s & "      MVALFDOC=""" & CFG_MVALFDOC & """" & vbCrLf
+    s = s & "      MVCLADOC=""" & CFG_MVCLADOC & """" & vbCrLf
+    s = s & "      MVCODCON=""" & XmlEsc(codCliente) & """" & vbCrLf
+    s = s & "      MVCODPAG=""" & XmlEsc(codPag) & """" & vbCrLf
+    s = s & "      MVCODVAL=""" & XmlEsc(valuta) & """" & vbCrLf
+    s = s & "      MVDATCIV=""" & dataCompetenzaIva & """" & vbCrLf
+    s = s & "      MVDATDOC=""" & docDate & """" & vbCrLf
+    s = s & "      MVDATREG=""" & docDate & """" & vbCrLf
+    s = s & "      MVFLVEAC=""" & CFG_MVFLVEAC & """" & vbCrLf
+    s = s & "      MVNUMDOC=""" & XmlEsc(docId) & """" & vbCrLf
+    s = s & "      MVSERIAL_K=""" & XmlEsc(docId) & """" & vbCrLf
+    s = s & "      MVTIPCON=""" & CFG_MVTIPCON & """" & vbCrLf
+    s = s & "      MVTIPDOC=""" & CFG_MVTIPDOC & """" & vbCrLf
+    s = s & "      MVTIPSOG=""" & CFG_MVTIPSOG & """" & vbCrLf
+    s = s & "      MVFLPROV=""" & CFG_FLPROV_TEST & """" & vbCrLf
+    s = s & "  >" & vbCrLf
+    s = s & "      <BO_ZSYS_DOCUMENTI_d>" & vbCrLf
+    s = s & "          <ZSYS_DOCUMENTI_d>" & vbCrLf
+    s = s & "              <CPROWNUM_K>1</CPROWNUM_K>" & vbCrLf
+    s = s & "              <MVCODICE>" & CFG_MVCODICE & "</MVCODICE>" & vbCrLf
+    s = s & "              <MVDESART>" & XmlEsc(tripName) & " - Booking " & XmlEsc(bookingNr) & "</MVDESART>" & vbCrLf
+    s = s & "              <MVNUMRIF_K>-20</MVNUMRIF_K>" & vbCrLf
+    s = s & "              <MVCODIVA>" & XmlEsc(codIva) & "</MVCODIVA>" & vbCrLf
+    s = s & "              <MVPREZZO>" & importoTot & "</MVPREZZO>" & vbCrLf
+    s = s & "              <MVSCONT1>0.00</MVSCONT1>" & vbCrLf
+    s = s & "              <MVSCONT2>0.00</MVSCONT2>" & vbCrLf
+    s = s & "              <MVCONTRO>" & XmlEsc(conto) & "</MVCONTRO>" & vbCrLf
+    s = s & "          </ZSYS_DOCUMENTI_d>" & vbCrLf
+    s = s & "      </BO_ZSYS_DOCUMENTI_d>" & vbCrLf
+    s = s & "  </" & azione & "ZSYS_DOCUMENTI>" & vbCrLf
+
+    XmlAddDocumento = s
+End Function
+
+Private Sub ScriviFile(percorso As String, contenuto As String)
+    Dim f As Integer
+    f = FreeFile
+    Open percorso For Output As #f
+    Print #f, contenuto
+    Close #f
+End Sub
+
+' Cancella (svuota righe) dalla piu' in basso alla piu' in alto, cosi' non
+' si sfasano gli indici man mano che si procede.
+Private Sub CancellaRigheSegnate(ws As Worksheet, righe As Object)
+    If righe.Count = 0 Then Exit Sub
+    Dim arr() As Variant
+    arr = righe.Keys
+    Dim i As Long, j As Long, tmp As Variant
+    For i = LBound(arr) To UBound(arr) - 1
+        For j = i + 1 To UBound(arr)
+            If arr(j) > arr(i) Then
+                tmp = arr(i): arr(i) = arr(j): arr(j) = tmp
+            End If
+        Next j
+    Next i
+    Dim lastCol As Long
+    lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+    For i = LBound(arr) To UBound(arr)
+        ws.Rows(CLng(arr(i))).Delete
+    Next i
+End Sub
