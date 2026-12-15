@@ -360,12 +360,9 @@ Public Sub CaricaNuoveAziende()
         righeMappatura = AggiornaMappatureDaInfinity()
         Application.StatusBar = False
         If righeMappatura >= 0 Then
-            msgMappatura = vbCrLf & vbCrLf & "'Mappature' aggiornata automaticamente da Infinity (" & righeMappatura & _
-                " righe) - i clienti appena creati sono gia' disponibili per 'Carica'."
+            msgMappatura = vbCrLf & "Mappature aggiornata: i nuovi clienti sono gia' pronti per 'Genera XML'."
         Else
-            msgMappatura = vbCrLf & vbCrLf & "ATTENZIONE: non sono riuscito ad aggiornare automaticamente 'Mappature' " & _
-                "(dettaglio nel foglio 'Log', Tipo = 'Log Aggiornamento Anagrafiche'). Esegui 'Aggiorna' manualmente " & _
-                "prima di 'Carica'."
+            msgMappatura = vbCrLf & "ATTENZIONE: non sono riuscito ad aggiornare le Mappature. Esegui 'Aggiorna' prima di 'Genera XML'."
         End If
     End If
 
@@ -373,11 +370,12 @@ Fine:
     Application.StatusBar = False
     Application.ScreenUpdating = True
 
+    ' 15/12/2026: messaggio semplificato su richiesta dell'utente - solo
+    ' l'esito essenziale, senza dettagli SOAP/Log.
     Dim msgRiepilogo As String
-    msgRiepilogo = "Caricamento nuove aziende/persone completato." & vbCrLf & _
-                   "Create con successo (anagrafica + rapporto): " & nOk & vbCrLf & _
-                   "Fallite (restano in '" & NOME_FOGLIO_NUOVE_AZIENDE & "' con l'errore in colonna 'Stato'): " & nFalliti & vbCrLf & vbCrLf & _
-                   "Dettaglio SOAP completo nel foglio 'Log' (Tipo = '" & TIPO_LOG_NUOVE_AZIENDE & "'), una riga per ogni chiamata." & msgMappatura
+    msgRiepilogo = "Caricamento completato:" & vbCrLf & _
+                   "Create: " & nOk & vbCrLf & _
+                   "Fallite: " & nFalliti & msgMappatura
     ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
     ' dopo "Carica nuove aziende e persone", il prossimo passo e'
     ' "Genera XML" (macro "Carica" di Module1.bas).
