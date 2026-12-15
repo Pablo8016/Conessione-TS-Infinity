@@ -175,6 +175,23 @@ Option Explicit
 ' entrambi i formati alla sola parte "yyyy-mm-dd") e usata SOLO per la
 ' colonna "Document date" nel confronto di Analizza (colonna 2 delle 9 di
 ' Base TP), lasciando le altre 8 colonne invariate.
+'
+' 15/12/2026 (8d): altri due falsi positivi nello stesso confronto di
+' Analizza, stessa causa del (8c) - formati diversi per lo stesso dato,
+' non un cambiamento reale - confermati in test il 15/12/2026:
+'   - "Contact VAT number" (colonna 7): in "Base Consolidata" il VAT
+'     viene da COIVA/COFISCALCODE di "Mappature", pubblicati da Infinity
+'     SENZA il prefisso di nazione (es. "1512011234"), mentre in Base TP
+'     il VAT lo porta (es. "IT01512011234") - stesso problema gia' noto
+'     per TrovaMappatura (vedi NormalizzaPartitaIva sotto), qui riusata
+'     anche nel confronto.
+'   - "Contact name" (colonna 6): per le Persone, "Base Consolidata" usa
+'     il COTITLE cosi' come lo salva Infinity (convenzione "Cognome
+'     Nome", es. "Bianchi Luca"), mentre Base TP/TravelSpirit porta
+'     "Nome Cognome" (es. "Luca Bianchi") - stesso nominativo, ordine
+'     diverso. Aggiunta la funzione NormalizzaNomeConfronto (ordina
+'     alfabeticamente le singole parole del nome, cosi' l'ordine non
+'     conta nel confronto).
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -491,6 +508,12 @@ Sub Analizza()
                     If i = 2 Then   ' "Document date": confronto normalizzato, vedi nota 15/12/2026 (8c)
                         valCo = NormalizzaDataConfronto(arrCo(rCo, i + 1))
                         valTP = NormalizzaDataConfronto(arrTP(r, i))
+                    ElseIf i = 6 Then   ' "Contact name": confronto insensibile all'ordine Nome/Cognome, vedi nota 15/12/2026 (8d)
+                        valCo = NormalizzaNomeConfronto(CStr(arrCo(rCo, i + 1)))
+                        valTP = NormalizzaNomeConfronto(CStr(arrTP(r, i)))
+                    ElseIf i = 7 Then   ' "Contact VAT number": confronto senza prefisso di nazione, vedi nota 15/12/2026 (8d)
+                        valCo = LCase$(NormalizzaPartitaIva(CStr(arrCo(rCo, i + 1))))
+                        valTP = LCase$(NormalizzaPartitaIva(CStr(arrTP(r, i))))
                     Else
                         valCo = Trim$(CStr(arrCo(rCo, i + 1)))
                         valTP = Trim$(CStr(arrTP(r, i)))
@@ -616,6 +639,26 @@ Private Function NormalizzaDataConfronto(ByVal v As Variant) As String
             NormalizzaDataConfronto = s
         End If
     End If
+End Function
+
+' Ordina alfabeticamente le singole parole di un nominativo, cosi' il
+' confronto in Analizza non dipende dall'ordine Nome/Cognome (es.
+' "Luca Bianchi" e "Bianchi Luca" diventano entrambi "bianchi luca") -
+' vedi nota 15/12/2026 (8d) in testa al modulo. Per una ragione sociale
+' (azienda) con piu' parole il confronto resta comunque valido, solo
+' meno sensibile a un riordino delle parole (caso raro).
+Private Function NormalizzaNomeConfronto(ByVal s As String) As String
+    Dim parole() As String
+    parole = Split(Trim$(s), " ")
+    Dim i As Long, j As Long, tmp As String
+    For i = LBound(parole) To UBound(parole) - 1
+        For j = i + 1 To UBound(parole)
+            If LCase$(parole(j)) < LCase$(parole(i)) Then
+                tmp = parole(i): parole(i) = parole(j): parole(j) = tmp
+            End If
+        Next j
+    Next i
+    NormalizzaNomeConfronto = LCase$(Join(parole, " "))
 End Function
 
 ' Divisione "best effort" di un nome completo TravelSpirit in Nome/

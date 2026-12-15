@@ -66,6 +66,11 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 
 12. **"Document date" aparecía SIEMPRE como "modificado" en `Analizza`, incluso en documentos nunca tocados (15/12/2026, test de los 10 documentos modificados tras los fix (8)/(8b)).** Causa: en "Base Consolidata" la fecha llega de Infinity como **texto ISO-8601 con hora y huso** (`"2026-12-15T00:00:00+01:00"`), mientras que en "Base TP" es una **fecha real** de Excel — `Trim$(CStr(...))` produce strings distintos para el mismo día (`"2026-12-15T00:00:00+01:00"` vs `"15/12/2026"`), así que ese campo quedaba marcado como cambiado en el 100% de los documentos, enmascarando diffs reales. **Fix:** nueva función `NormalizzaDataConfronto` (reduce ambos formatos a solo `"yyyy-mm-dd"`) aplicada específicamente a la columna "Document date" (columna 2 de las 9) en el loop de comparación de `Analizza`, dejando las otras 8 columnas sin cambios.
 
+13. **Dos falsos positivos más en el mismo diff de `Analizza` (15/12/2026, mismo test tras el fix 8c), misma familia de causa — formatos distintos del mismo dato real:**
+    - **"Contact VAT number"** (columna 7): en "Base Consolidata" el VAT viene de `COIVA`/`COFISCALCODE` de "Mappature", publicado por Infinity **sin** el prefijo de país (ej. `"1512011234"`), mientras que en Base TP lo trae (`"IT01512011234"`) — el mismo problema que ya se conocía para `TrovaMappatura` (de ahí la función `NormalizzaPartitaIva`), reaparecía también en la comparación de `Analizza`.
+    - **"Contact name"** (columna 6): para Personas, "Base Consolidata" usa el `COTITLE` tal como lo guarda Infinity (convención **Apellido Nombre**, ej. `"Bianchi Luca"`), mientras que Base TP/TravelSpirit trae **Nombre Apellido** (`"Luca Bianchi"`) — mismo nominativo, orden distinto.
+    **Fix:** `NormalizzaPartitaIva` (ya existente) reutilizada para el VAT en el diff; nueva función `NormalizzaNomeConfronto` (ordena alfabéticamente las palabras del nombre, haciendo el orden irrelevante) para el nombre. Ambas aplicadas solo en sus columnas respectivas del loop de comparación de `Analizza`.
+
 ## Sincronización 15/12/2026
 
 - Se conectó este repositorio a la sesión de Claude y se verificó su contenido contra la copia de trabajo real (OneDrive, carpeta "00 - Doc tecnica", el `.xlsm` que se usa para los tests).
