@@ -33,6 +33,14 @@ Option Explicit
 ' pulsante "Reset".
 '
 ' 15/12/2026: creato su richiesta dell'utente.
+'
+' 15/12/2026 (15): caso limite segnalato dall'utente - "Analizza" puo'
+' concludere con 0 nuovi / 0 modificati / 0 aziende-persone nuove (es.
+' "Base TP" non e' cambiata dall'ultimo giro, o un'esecuzione ripetuta
+' per errore). In quel caso non ha senso avanzare al Passo 3/4: non c'e'
+' niente da caricare/generare. ImpostaPassoDopoAnalizza ora riceve anche
+' nNuovi/nMod da Analizza e, se TUTTI E TRE i conteggi sono zero, riporta
+' il flusso al Passo 1 (Aggiorna), invece di saltare al Passo 4.
 ' =====================================================================
 
 Private Const CELLA_PASSO_ATTUALE As String = "Z1"   ' cella nascosta su Foglio1 - memorizza il passo corrente (1-5)
@@ -50,10 +58,18 @@ End Sub
 
 ' Da richiamare alla fine di "Analizza" al posto di ImpostaPassoFlusso
 ' diretto: decide se il prossimo passo e' il 3 (ci sono aziende/persone
-' da caricare) o se si salta al 4 (nessuna riga in "Nuove aziende e
-' persone").
-Public Sub ImpostaPassoDopoAnalizza()
-    If ContaRigheNuoveAziendeFlusso() > 0 Then
+' da caricare), se si salta al 4 (nessuna riga in "Nuove aziende e
+' persone" ma almeno un nuovo/modificato), o se si torna al Passo 1
+' (nNuovi/nMod/aziende nuove TUTTI zero - vedi nota 15/12/2026 (15)).
+' "nNuovi"/"nMod": i conteggi che Analizza ha gia' calcolato, passati qui
+' per non doverli ricalcolare.
+Public Sub ImpostaPassoDopoAnalizza(ByVal nNuovi As Long, ByVal nMod As Long)
+    Dim nNuoveAziende As Long
+    nNuoveAziende = ContaRigheNuoveAziendeFlusso()
+
+    If nNuovi = 0 And nMod = 0 And nNuoveAziende = 0 Then
+        ImpostaPassoFlusso 1
+    ElseIf nNuoveAziende > 0 Then
         ImpostaPassoFlusso 3
     Else
         ImpostaPassoFlusso 4

@@ -707,8 +707,11 @@ Sub Analizza()
     ' 15/12/2026: flusso visivo "pokayoke" (Modulo7_FlussoVisivo.bas) -
     ' dopo "Analizza" si va al passo 3 (Carica nuove aziende e persone)
     ' SOLO se ce ne sono di nuove, altrimenti si salta al passo 4
-    ' (Genera XML) - decisione presa dentro ImpostaPassoDopoAnalizza.
-    ImpostaPassoDopoAnalizza
+    ' (Genera XML); se invece nNuovi/nMod/aziende nuove sono TUTTI zero,
+    ' si torna al Passo 1 (vedi nota 15/12/2026 (15) in Modulo7) -
+    ' decisione presa dentro ImpostaPassoDopoAnalizza, a cui si passano i
+    ' due conteggi gia' calcolati qui sopra.
+    ImpostaPassoDopoAnalizza nNuovi, nMod
 
     Foglio2.Activate
     Exit Sub
