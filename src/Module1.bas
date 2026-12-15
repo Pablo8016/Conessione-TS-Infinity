@@ -112,6 +112,18 @@ Option Explicit
 ' valido che inizia con l'elemento MVCODICE"), confermato in test il
 ' 14/12/2026. Corretto l'ordine di scrittura per rispettare la sequenza
 ' dello schema.
+'
+' 14/12/2026 (7): MVDESART (costruito come tripName & " - Booking " &
+' bookingNr) puo' superare i 40 caratteri consentiti dallo schema
+' (tipo "ZCPchar40"). Se succede, Infinity scarta l'INTERO file XML
+' (non solo il documento incriminato), perche' valida lo XSD prima di
+' processare qualunque riga - bug confermato in test il 14/12/2026 (un
+' lotto di 15 documenti e' stato rifiutato per intero a causa di un solo
+' "Trip name" lungo: "Tour Enogastronomico Toscana - Booking BK-90029",
+' 47 caratteri, errore cvc-maxLength-valid). Aggiunta la funzione
+' TroncaTesto, che accorcia il valore di MVDESART a 40 caratteri prima
+' di scriverlo nell'XML, cosi' un Trip name/Booking Nr. lungo non blocca
+' piu' l'intero lotto.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -188,6 +200,9 @@ Private Const CFG_MVTIPSOG As String = "CLI"
 Private Const CFG_MVTIPCON As String = "C"
 Private Const CFG_MVCODICE As String = "SERVIZI 74TER"   ' Codice articolo/servizio fisso
 Private Const CFG_FLPROV_TEST As String = "S"            ' "S"=Provvisorio (prefattura); gli incassi non si generano da qui
+
+' Lunghezza massima consentita dallo XSD per MVDESART (tipo "ZCPchar40").
+Private Const MAX_LEN_MVDESART As Long = 40
 
 ' Sottocartella FISSA dentro la cartella OneDrive dell'utente, dove
 ' "Carica" salva gli XML generati. Ricostruita a runtime con
@@ -850,7 +865,8 @@ End Sub
 ' " & bookingNr) tornando a Trip name/Booking Nr separati. Usa l'ultima
 ' occorrenza del separatore, cosi' un Trip name che lo contenesse per
 ' caso non rompe il parsing. Se il separatore non si trova (MVDESART
-' modificato a mano in Infinity), tripNameOut = MVDESART intero.
+' modificato a mano in Infinity, o troncato da TroncaTesto in fase di
+' scrittura), tripNameOut = MVDESART intero.
 Private Sub SpezzaDesart(ByVal desart As String, ByRef tripNameOut As String, ByRef bookingNrOut As String)
     Const SEP As String = " - Booking "
     Dim pos As Long
@@ -912,6 +928,38 @@ End Sub
 ' risolve a un Contact id reale, si usa un fallback "?" & MVCODCON come
 ' Contact id (Contact name/VAT restano vuoti), cosi' la riga resta unica
 ' e visibile per indagare, invece di sparire senza traccia.
+'
+' Nota 14/12/2026: questa funzione legge ancora MVCODCON come arriva da
+' Infinity (che prima del fix poteva contenere il codice interno, es.
+' "000000000002618") solo per RISALIRE al cliente leggendo i documenti
+' GIA' presenti in Infinity - non genera XML. Il fix del 14/12/2026 (vedi
+' XmlAddDocumento) riguarda invece cosa scriviamo NOI in MVCODCON quando
+' CREIAMO un documento nuovo (deve essere il codice esterno "TP..."). Se
+' in futuro Infinity restituisse MVCODCON gia' come codice esterno per i
+' documenti creati con il nuovo fix, il matching qui sotto (per ANCODICE
+' = codice interno) andrebbe rivisto di conseguenza.
+'
+' Layout scritto (vedi N_DATA_COLS/OFFSET_CONSOLIDATA/
+' COL_CODICE_IVA_CONSOLIDATA/COL_PRIMO_CAMPO_INFINITY/
+' COL_ULTIMO_CAMPO_INFINITY): colonna 1 = Chiave ("Document id|Contact
+' id"), colonne 2-10 = le 9 colonne dati nello stesso ordine di Base TP,
+' colonna 11 = Codice IVA del documento, colonne 12-36 = TUTTI i 25
+' campi grezzi ricevuti da Infinity per il documento (stesso ordine di
+' CampiTabularDocumenti in Modulo6_LecturaDocumenti.bas) - solo a scopo
+' di consultazione, Analizza/Carica continuano a leggere solo le colonne
+' 1-11.
+' Corrispondenza campi Infinity -> colonne 1-11 di "Base Consolidata":
+'   Document id <- MVNUMDOC | Document date <- MVDATDOC
+'   Document currency <- MVCODVAL | Total (excl. VAT) <- MVPREZZO
+'   Contact id/name/VAT <- risolti da MVCODCON via "Mappature"
+'   Trip name / Booking Nr. <- da MVDESART (vedi SpezzaDesart)
+'   Codice IVA <- MVCODIVA
+'
+' Ritorna il numero di documenti scritti (>= 0), oppure -1 se "Mappature"
+' non si e' aggiornata in questo stesso giro (nRigheMappatura < 0), o se
+' l'interrogazione documenti a Infinity e' fallita (errore registrato nel
+' foglio "Log", tipo "Log Lettura Documenti") - "Base Consolidata" resta
+' quella della corsa precedente in entrambi i casi.
 Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) As Long
     If nRigheMappatura < 0 Then
         RicostruisciBaseConsolidataDaInfinity = -1
@@ -1036,6 +1084,21 @@ End Function
 ' Rimuove, se presente, il prefisso alfabetico di nazione (2 lettere, es.
 ' "IT") da una Partita IVA, SOLO se il resto e' interamente numerico -
 ' stesso criterio di EstraiNazioneDaCodice in Modulo3_NuoveAziende.bas.
+' Necessario perche' il campo COIVA pubblicato da Infinity in "Mappature"
+' arriva SENZA il prefisso di nazione (es. "2345678901"), mentre "Contact
+' VAT number" in Base TP/TravelSpirit lo porta (es. "IT02345678901") - bug
+' confermato in test il 14/12/2026: 5 documenti di clienti aziendali gia'
+' mappati (Alpha Viaggi/Beta Turismo) venivano scartati da Carica come
+' "cliente non mappato" perche' TrovaMappatura cercava "it02345678901" in
+' un dizionario indicizzato per "2345678901" (nessuna corrispondenza).
+'
+' 14/12/2026 (5b): rimossi anche gli zeri iniziali dal resto numerico -
+' COIVA pubblicato da Infinity e' un valore NUMERICO (es. 2345678901,
+' senza lo zero iniziale eventualmente presente nella Partita IVA reale),
+' mentre il semplice taglio del prefisso "IT" da "IT02345678901" dava
+' "02345678901" (con lo zero) - ancora nessuna corrispondenza. Bug
+' confermato in un secondo test lo stesso giorno, con la funzione gia'
+' corretta per il prefisso ma non ancora per lo zero iniziale.
 Private Function NormalizzaPartitaIva(ByVal vat As String) As String
     Dim s As String
     s = Trim$(vat)
@@ -1060,6 +1123,9 @@ End Function
 '   - se "vat" e' vuoto: cerca per Contact id.
 ' Nessun fallback incrociato: se si cerca per VAT e non si trova, non si
 ' ritenta per Contact id - e' considerato caso di cliente nuovo.
+' 14/12/2026: "vat" normalizzato con NormalizzaPartitaIva prima di cercare
+' (vedi sopra), per confrontare correttamente con le chiavi di dizPerVat
+' (COIVA, che Infinity pubblica senza prefisso di nazione).
 Private Function TrovaMappatura(contactId As String, vat As String, dizPerId As Object, dizPerVat As Object, ByRef infoOut As Variant) As Boolean
     Dim vatTrim As String
     vatTrim = NormalizzaPartitaIva(vat)
@@ -1088,6 +1154,15 @@ End Function
 ' documento (Codice Cliente). Il Codice IVA (a livello di documento, non
 ' di mappatura) si valida a parte in Carica.
 Private Function MappaturaCompleta(info As Variant) As Boolean
+    ' Solo il Codice Cliente (ANCODICE, indice 0) e davvero bloccante: senza di
+    ' quello non sappiamo a chi intestare il documento. Conto Contabile Ricavo
+    ' (indice 2) e Codice Pagamento (indice 3), se Infinity non li ha ancora
+    ' valorizzati, vengono sostituiti con un default ragionevole da
+    ' ApplicaDefaultMappatura (vedi sotto) PRIMA di arrivare qui - vedi nota
+    ' 14/12/2026: il Conto Contabile Ricavo (MVCONTRO) lato Infinity si calcola
+    ' come MAX sui documenti GIA ESISTENTI del cliente, quindi per un cliente
+    ' appena creato (0 documenti) sarebbe sempre vuoto - bloccare su quello
+    ' impedirebbe per sempre il primo documento di qualunque cliente nuovo.
     If Len(Trim$(CStr(info(0)))) = 0 Or Trim$(CStr(info(0))) = PLACEHOLDER_MAPPATURA Then
         MappaturaCompleta = False
     Else
@@ -1281,6 +1356,26 @@ End Function
 ' Formatta un numero per l'XML SOAP, indipendentemente da quale sia il
 ' separatore decimale usato nel dato di origine (punto o virgola) e senza
 ' assumere a priori una convenzione.
+'
+' 14/12/2026: PRIMA questa funzione eliminava SEMPRE il "." (assumendo
+' che fosse un separatore delle migliaia in stile europeo, es.
+' "1.234,56") e poi convertiva la "," in ".". Questo rompeva qualunque
+' importo che arrivasse gia' con il punto come separatore DECIMALE (es.
+' "365.75", formato con cui TravelSpirit esporta i dati in "Base TP"):
+' il punto veniva eliminato e "365.75" diventava "36575" (importo
+' moltiplicato per 100) - bug confermato in test il 14/12/2026
+' (MVPREZZO="36575.00" invece di "365.75" per il documento del cliente
+' TP99104).
+'
+' Corretta per riconoscere da sola il formato, guardando quali separatori
+' compaiono nella stringa:
+'   - SOLO punto (es. "365.75", "1250.00")      -> gia' nel formato
+'     giusto (punto decimale), non si tocca nulla.
+'   - SOLO virgola (es. "365,75")                -> virgola e' il
+'     separatore decimale (convenzione europea), si converte in punto.
+'   - ENTRAMBI presenti (es. "1.234,56" oppure "1,234.56") -> l'ULTIMO
+'     simbolo che compare nella stringa e' il separatore decimale,
+'     l'altro e' il separatore delle migliaia e va eliminato.
 Private Function NumeroSicuro(v As Variant) As Double
     Dim s As String
     s = Trim$(CStr(v))
@@ -1351,6 +1446,17 @@ Private Function XmlEsc(ByVal s As String) As String
     XmlEsc = s
 End Function
 
+' Accorcia un testo a un numero massimo di caratteri, usata per rispettare
+' i limiti di lunghezza dello XSD (es. MVDESART, ZCPchar40) - aggiunta il
+' 14/12/2026 (7), vedi nota in testa al modulo.
+Private Function TroncaTesto(ByVal testo As String, ByVal maxLen As Long) As String
+    If Len(testo) > maxLen Then
+        TroncaTesto = Left$(testo, maxLen)
+    Else
+        TroncaTesto = testo
+    End If
+End Function
+
 ' Costruisce il blocco Add_ZSYS_DOCUMENTI / Update_ZSYS_DOCUMENTI per una
 ' riga di Base Nuovi o Base Modifiche.
 ' 'info' = Array(codCliente_interno[non piu' usato per MVCODCON, vedi
@@ -1361,6 +1467,26 @@ End Function
 ' 'contactIdRiga' = Contact id TravelSpirit della riga (Base Nuovi/
 '            Modifiche), usato per ricostruire il codice ESTERNO del
 '            cliente ("TP" & contactId) da passare in MVCODCON.
+'
+' 14/12/2026 - risposta Zucchetti (Andrea Gaggelli, 14:36): MVCODCON deve
+' riportare il codice ESTERNO del cliente (es. "TP98001"), non il codice
+' interno Infinity che leggiamo da "Mappature" (es. "000000000002618",
+' ne' senza gli zeri) - e' l'import su AHRW che risolve da solo a
+' quale cliente interno corrisponde. Prima di questo fix si passava
+' info(0) (il codice interno), che Infinity rifiutava con l'errore 305
+' "non presente in archivio... tabella CONTI". Il Codice Cliente letto da
+' "Mappature" (info(0)) resta comunque necessario per MappaturaCompleta/
+' TrovaMappatura (per sapere SE il cliente e' mappato), solo non viene
+' piu' usato per costruire MVCODCON.
+'
+' 14/12/2026 (6): ordine dei campi dentro ZSYS_DOCUMENTI_d corretto per
+' rispettare la xs:sequence di ZSYS_DOCUMENTI.xsd (vedi nota in testa al
+' modulo) - CPROWNUM_K, MVCODICE, MVDESART, MVNUMRIF_K, MVCODIVA,
+' MVPREZZO, MVSCONT1, MVSCONT2, MVCONTRO, saltando gli elementi opzionali
+' non valorizzati.
+'
+' 14/12/2026 (7): MVDESART troncato a MAX_LEN_MVDESART (40) caratteri
+' prima di scriverlo - vedi nota in testa al modulo.
 Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azione As String, info As Variant, codIva As String, contactIdRiga As String) As String
     Dim docId As String, docDate As String, valuta As String, importoTot As String
     Dim nomeAzienda As String, tripName As String, bookingNr As String
@@ -1390,6 +1516,12 @@ Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azi
         dataCompetenzaIva = docDate
     End If
 
+    ' MVDESART troncato a MAX_LEN_MVDESART caratteri (vedi nota
+    ' 14/12/2026 (7) in testa al modulo): un Trip name/Booking Nr. lungo
+    ' non deve piu' invalidare l'intero file XML.
+    Dim desart As String
+    desart = TroncaTesto(XmlEsc(tripName) & " - Booking " & XmlEsc(bookingNr), MAX_LEN_MVDESART)
+
     Dim s As String
     s = s & "  <!-- cliente: " & XmlEsc(nomeAzienda) & " -->" & vbCrLf
     s = s & "  <" & azione & "ZSYS_DOCUMENTI" & vbCrLf
@@ -1413,7 +1545,7 @@ Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azi
     s = s & "          <ZSYS_DOCUMENTI_d>" & vbCrLf
     s = s & "              <CPROWNUM_K>1</CPROWNUM_K>" & vbCrLf
     s = s & "              <MVCODICE>" & CFG_MVCODICE & "</MVCODICE>" & vbCrLf
-    s = s & "              <MVDESART>" & XmlEsc(tripName) & " - Booking " & XmlEsc(bookingNr) & "</MVDESART>" & vbCrLf
+    s = s & "              <MVDESART>" & desart & "</MVDESART>" & vbCrLf
     s = s & "              <MVNUMRIF_K>-20</MVNUMRIF_K>" & vbCrLf
     s = s & "              <MVCODIVA>" & XmlEsc(codIva) & "</MVCODIVA>" & vbCrLf
     s = s & "              <MVPREZZO>" & importoTot & "</MVPREZZO>" & vbCrLf

@@ -56,6 +56,14 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 6. **Orden de campos de `XmlAddDocumento` no coincidía con el XSD (14/12/2026).** Infinity rechazaba el XML con error de validación `cvc-complex-type.2.4.a`. **Fix:** reordenados los tags para seguir la secuencia exacta del `ZSYS_DOCUMENTI.xsd`.
 7. **`Add_ZSYS_RAPPORTI` para Persona fallaba con "Forma giuridica: campo obbligatorio" (20/11–24/11/2026).** Causa real: el tag `Descri` (orden Nombre/Apellido no coincidente). **Fix:** quitar `Descri`, agregar `CompanyId` igual a `ANCOMPANYID`.
 8. **Zero inicial perdido en campos de código (13/11/2026).** Leer `.Value` de una celda con formato "Generale" y un código que empieza en "0" (ej. Mastro contabile "0103020103") lo convierte a número y pierde el cero. **Fix:** usar siempre `.Text` para estos campos, nunca `.Value`.
+9. **`MVDESART` podía superar los 40 caracteres permitidos por el XSD (`ZCPchar40`), rompiendo el XML completo (14/12/2026).** El campo se construye como `tripName & " - Booking " & bookingNr`, y con nombres de trip largos supera el límite y produce un error `cvc-maxLength-valid` que invalida todo el batch. **Fix:** nueva constante `MAX_LEN_MVDESART = 40` y función `TroncaTesto(testo, maxLen)` en `Module1.bas`; `XmlAddDocumento` trunca el valor antes de escribirlo en `<MVDESART>`.
+
+## Sincronización 15/12/2026
+
+- Se conectó este repositorio a la sesión de Claude y se verificó su contenido contra la copia de trabajo real (OneDrive, carpeta "00 - Doc tecnica", el `.xlsm` que se usa para los tests).
+- `src/Module1.bas` estaba desactualizado en el repo: le faltaba el fix (9) de arriba (`TroncaTesto`/`MAX_LEN_MVDESART`), ya presente y probado en la copia de OneDrive. Se actualizó este archivo con esa versión.
+- Se compararon los demás módulos: `Modulo2_InfinitySOAP.bas` (diferencia cosmética, sin cambio funcional), `Modulo3_NuoveAziende.bas`, `Modulo4_AggiornaNoteRapporti.bas`, `Modulo5_LecturaAnagrafiche.bas`, `Modulo6_LecturaDocumenti.bas` (idénticos). `Modulo4_AggiornaAziende.bas` en el repo está en una versión más nueva ("Versione 3", 18/11/2026) que la copia de OneDrive (más vieja) — se dejó sin tocar el archivo del repo.
+- De ahora en más, el repositorio de GitHub es la fuente de verdad del proyecto, según las instrucciones maestras: cualquier hallazgo, decisión o cambio de código relevante debe quedar registrado acá, no solo en el proyecto de Claude o en conversación.
 
 ## Decisiones de diseño relevantes
 
