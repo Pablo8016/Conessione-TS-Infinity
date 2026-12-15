@@ -192,6 +192,18 @@ Option Explicit
 '     diverso. Aggiunta la funzione NormalizzaNomeConfronto (ordina
 '     alfabeticamente le singole parole del nome, cosi' l'ordine non
 '     conta nel confronto).
+'
+' 15/12/2026 (8e): "Total (excl. VAT)" (colonna 4) risultava SEMPRE
+' "modificato" in Analizza, stessa causa degli altri falsi positivi -
+' confermato in test il 15/12/2026 (importi IDENTICI, es. 245 e 245,
+' segnalati comunque come cambiati). Causa: in Base TP l'importo e'
+' TESTO (es. "345.00", col punto e i due decimali), mentre in "Base
+' Consolidata" (MVPREZZO da Infinity) e' un vero Numero (es. 345 o
+' 99.9, senza decimali fissi) - Trim$(CStr(...)) produce stringhe
+' diverse per lo stesso importo. Fix: nel confronto si usa
+' ImportoXml(NumeroSicuro(v)) su entrambi i lati (stessa coppia di
+' funzioni gia' usata per generare l'XML), cosi' si confronta sempre lo
+' stesso formato "0.00" indipendentemente dal tipo di partenza.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -514,6 +526,9 @@ Sub Analizza()
                     ElseIf i = 7 Then   ' "Contact VAT number": confronto senza prefisso di nazione, vedi nota 15/12/2026 (8d)
                         valCo = LCase$(NormalizzaPartitaIva(CStr(arrCo(rCo, i + 1))))
                         valTP = LCase$(NormalizzaPartitaIva(CStr(arrTP(r, i))))
+                    ElseIf i = 4 Then   ' "Total (excl. VAT)": confronto numerico, vedi nota 15/12/2026 (8e)
+                        valCo = ImportoXml(NumeroSicuro(arrCo(rCo, i + 1)))
+                        valTP = ImportoXml(NumeroSicuro(arrTP(r, i)))
                     Else
                         valCo = Trim$(CStr(arrCo(rCo, i + 1)))
                         valTP = Trim$(CStr(arrTP(r, i)))
@@ -594,21 +609,12 @@ Sub Analizza()
     Foglio1.Range("H19").Value = nNuovi & " nuovi / " & nMod & " modifiche"
     Foglio1.Range("K19").Value = "-"
 
-    Dim msgNuoveAziende As String
-    If nNuoveAziende > 0 Then
-        msgNuoveAziende = vbCrLf & vbCrLf & "Aziende/persone nuove individuate (non ancora mappate in Infinity): " & nNuoveAziende & _
-            "." & vbCrLf & "Rivedi il foglio '" & NOME_FOGLIO_NUOVE_AZIENDE & "' (controlla anche la colonna 'Tipo' " & _
-            "precompilata in base al Contact VAT number, e i campi Localita'/Tipo rapporto/Mastro e Categoria " & _
-            "contabile) e COMPILA OBBLIGATORIAMENTE Codice IVA/Conto Contabile Ricavo/Codice Pagamento (precompilati " & _
-            "con un default, ma da rivedere) prima di lanciare 'CaricaNuoveAziende'. Dopo 'CaricaNuoveAziende' " & _
-            "'Mappature' si aggiorna automaticamente con questi nuovi clienti."
-    End If
-
+    ' 15/12/2026: messaggio semplificato su richiesta dell'utente - solo
+    ' i 3 totali, senza i dettagli/istruzioni precedenti.
     MsgBox "Analisi completata:" & vbCrLf & _
            "Nuovi: " & nNuovi & vbCrLf & _
-           "Modificati: " & nMod & vbCrLf & vbCrLf & _
-           "Rivedi 'Base Nuovi' e 'Base Modifiche' prima di premere 'Carica'. Controlla anche la colonna 'Codice IVA' " & _
-           "(precompilata con un default, editabile)." & msgNuoveAziende, vbInformation
+           "Modificati: " & nMod & vbCrLf & _
+           "Aziende/persone nuove: " & nNuoveAziende, vbInformation
 
     Foglio2.Activate
     Exit Sub

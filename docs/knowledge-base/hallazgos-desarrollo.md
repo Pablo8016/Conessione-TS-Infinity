@@ -71,6 +71,10 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
     - **"Contact name"** (columna 6): para Personas, "Base Consolidata" usa el `COTITLE` tal como lo guarda Infinity (convención **Apellido Nombre**, ej. `"Bianchi Luca"`), mientras que Base TP/TravelSpirit trae **Nombre Apellido** (`"Luca Bianchi"`) — mismo nominativo, orden distinto.
     **Fix:** `NormalizzaPartitaIva` (ya existente) reutilizada para el VAT en el diff; nueva función `NormalizzaNomeConfronto` (ordena alfabéticamente las palabras del nombre, haciendo el orden irrelevante) para el nombre. Ambas aplicadas solo en sus columnas respectivas del loop de comparación de `Analizza`.
 
+14. **"Total (excl. VAT)" (columna 4) también SIEMPRE "modificado" en `Analizza`, misma familia de bug (15/12/2026).** Confirmado en test con importes IDÉNTICOS (ej. 245 y 245) marcados igual como cambiados. Causa: en Base TP el importe es **texto** (`"345.00"`), en "Base Consolidata" (`MVPREZZO` de Infinity) es un **número real** (`345`, sin decimales fijos) — `Trim$(CStr(...))` da strings distintos para el mismo importe. **Fix:** se reutiliza el par `ImportoXml(NumeroSicuro(v))` (las mismas funciones ya usadas para generar el XML) en ambos lados de la comparación, así siempre se compara en formato `"0.00"` sin importar el tipo de origen.
+
+**Mensaje de "Analisi completata" simplificado (15/12/2026):** a pedido del usuario, ahora solo muestra 3 líneas (Nuovi, Modificati, Aziende/persone nuove), sin las instrucciones largas previas.
+
 ## Sincronización 15/12/2026
 
 - Se conectó este repositorio a la sesión de Claude y se verificó su contenido contra la copia de trabajo real (OneDrive, carpeta "00 - Doc tecnica", el `.xlsm` que se usa para los tests).
