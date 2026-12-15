@@ -653,17 +653,35 @@ End Function
 ' parte "yyyy-mm-dd", cosi' il confronto in Analizza non dipende dal
 ' formato di origine - vedi nota 15/12/2026 (8c) in testa al modulo.
 Private Function NormalizzaDataConfronto(ByVal v As Variant) As String
-    If VarType(v) = vbDate Then
-        NormalizzaDataConfronto = Format(v, "yyyy-mm-dd")
-    Else
-        Dim s As String
-        s = Trim$(CStr(v))
-        If Len(s) >= 10 Then
-            NormalizzaDataConfronto = Left$(s, 10)
-        Else
-            NormalizzaDataConfronto = s
-        End If
-    End If
+    Select Case VarType(v)
+        Case vbDate
+            NormalizzaDataConfronto = Format(v, "yyyy-mm-dd")
+        Case vbDouble, vbSingle, vbInteger, vbLong, vbCurrency
+            ' 15/12/2026 (12): in "Base TP" la colonna "Document date" e'
+            ' un numero seriale di Excel (es. 46371), ma la CELLA non ha
+            ' un formato Data applicato (es. "General") - VBA la legge
+            ' quindi come Double/Long, non come Date, anche se il valore
+            ' rappresenta davvero una data. CDate su un NUMERO (non su
+            ' una stringa) non dipende dalla lingua del computer - solo
+            ' la conversione testo->numero lo e' (vedi fix 11) - quindi e'
+            ' sicuro usarla qui. Bug confermato in test il 15/12/2026:
+            ' TUTTI i documenti venivano segnalati con "Document date"
+            ' modificato, anche quando la data era identica, perche' il
+            ' lato Base TP restava un numero grezzo ("46371") mentre il
+            ' lato Base Consolidata (ora una vera Data, vedi fix 17) dava
+            ' "2026-12-15" - stringhe mai uguali.
+            On Error Resume Next
+            NormalizzaDataConfronto = Format(CDate(v), "yyyy-mm-dd")
+            On Error GoTo 0
+        Case Else
+            Dim s As String
+            s = Trim$(CStr(v))
+            If Len(s) >= 10 Then
+                NormalizzaDataConfronto = Left$(s, 10)
+            Else
+                NormalizzaDataConfronto = s
+            End If
+    End Select
 End Function
 
 ' Ordina alfabeticamente le singole parole di un nominativo, cosi' il
