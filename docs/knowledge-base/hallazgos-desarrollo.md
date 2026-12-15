@@ -123,3 +123,16 @@ A continuación se intentó un segundo test de **modificación** (10 de los 17 d
     - `AggiornaVisibilitaFlusso()` - applica lo stato corrente a tutti e 5 i box/pulsanti (box: `B10:E15`/`F10:I15`/`J10:M15`/`N10:Q15`/`R10:U15`; pulsanti: `Button 1`/`Button 2`/`Button 4`/`Button 3`/`Button 8`).
     - Integrato con una riga (`ImpostaPassoFlusso N` o `ImpostaPassoDopoAnalizza`) alla fine di `Aggiorna` e `Analizza` (Module1.bas), `CaricaNuoveAziende` (Modulo3_NuoveAziende.bas) e `InviaInfinity` (Modulo2_InfinitySOAP.bas, solo se `nErrori = 0`).
     - Pendente lato utente: aggiungere `Call AggiornaVisibilitaFlusso` in `Workbook_Open` (modulo "ThisWorkbook", non gestibile da qui) cosi' il pannello si ripresenta correttamente riaprendo il file; e assegnare `ResettaFlusso` al nuovo pulsante "Reset".
+
+## 20. Checklist pre-producción: ocultar hojas técnicas (15/12/2026)
+
+**Decisión tomada con el usuario, modelada pero AÚN NO implementada en código:** antes de pasar el workbook a producción, ocultar como "muy ocultas" (`xlSheetVeryHidden`) las 3 hojas técnicas/intermedias: **"Base TP"**, **"Mappature"**, **"Base Consolidata"**. El usuario final solo debe operar con los botones del flujo visual (hoja "Main").
+
+**Modelo de seguridad acordado:**
+1. `xlSheetVeryHidden` en las 3 hojas (solo reversible desde el editor VBA, no desde el menú de Excel).
+2. Reforzado por código: se reaplica automáticamente (en `Aggiorna`/`Workbook_Open`), para que si alguien las destapa manualmente durante un debug, vuelvan a ocultarse en el próximo ciclo.
+3. **Contraseña del proyecto VBA: descartada por ahora** (no afecta la ejecución de macros, pero complica la edición futura del código, incluso para Claude, que no retiene contraseñas entre sesiones).
+
+**Estado:** 🔴 pendiente de implementación — ningún código escrito todavía. Próximo paso cuando el usuario confirme: agregar una sub (p.ej. `ProteggiHojasTecniche`) que aplique `.Visible = xlSheetVeryHidden` a las 3 hojas, invocada desde `Aggiorna` y `Workbook_Open`.
+
+**⚠️ Ítem crítico de checklist de lanzamiento:** si esto no se activa antes de pasar a producción, el usuario final verá las 3 hojas técnicas en la barra de hojas de Excel.
