@@ -240,6 +240,11 @@ Private Const CATEGORIA_CONTABILE_DEFAULT_NA As String = "DV"        ' "Pratiche
 ' colonne esposte dalla query Power Query di "Base TP".
 Private Const N_DATA_COLS As Long = 9
 
+' Colore di sfondo per la banda alternata in "Base Modifiche" (ogni
+' blocco di 2 righe Originale+Modificata di uno stesso documento), vedi
+' nota 15/12/2026 (10) in Analizza.
+Private Const COLORE_BANDA_MODIFICHE As Long = 15921906   ' RGB(242,242,242) grigio chiaro
+
 ' Offset colonne di controllo nelle varie basi:
 '   Base TP (Foglio4)         : colonna dati i -> colonna i
 '   Base Nuovi (Foglio2)      : colonna dati i -> colonna i + 1  (Caricare?)
@@ -590,12 +595,26 @@ Sub Analizza()
         Next r
         Foglio3.Range(Foglio3.Cells(2, 1), Foglio3.Cells(1 + nMod * 2, COL_CODICE_IVA_MODIFICHE)).Value = arrOutMod
 
+        ' 15/12/2026 (10): colore di sfondo alternato per blocco di 2 righe
+        ' (Originale+Modificata di uno stesso documento), cosi' si distingue
+        ' a colpo d'occhio un documento dal successivo - vedi
+        ' COLORE_BANDA_MODIFICHE. Il naranja dei campi cambiati si applica
+        ' SOPRA (sulle sole celle in diffCols), quindi resta visibile anche
+        ' sulle righe con la banda colorata.
         For r = 1 To nMod
-            Dim rigaFoglio As Long
-            rigaFoglio = 1 + r * 2
+            Dim rigaOriginale As Long, rigaModificata As Long
+            rigaOriginale = r * 2
+            rigaModificata = r * 2 + 1
+
+            If r Mod 2 = 1 Then
+                Foglio3.Range(Foglio3.Cells(rigaOriginale, 1), Foglio3.Cells(rigaModificata, COL_CODICE_IVA_MODIFICHE)).Interior.Color = COLORE_BANDA_MODIFICHE
+            Else
+                Foglio3.Range(Foglio3.Cells(rigaOriginale, 1), Foglio3.Cells(rigaModificata, COL_CODICE_IVA_MODIFICHE)).Interior.ColorIndex = xlNone
+            End If
+
             Dim ci As Variant
             For Each ci In diffColsPerMod(r).Keys
-                Foglio3.Cells(rigaFoglio, CLng(ci) + OFFSET_MODIFICHE).Interior.Color = RGB(255, 196, 120)
+                Foglio3.Cells(rigaModificata, CLng(ci) + OFFSET_MODIFICHE).Interior.Color = RGB(255, 196, 120)
             Next ci
         Next r
     End If

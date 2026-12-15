@@ -75,6 +75,8 @@ La herramienta genera y envía **solo prefacturas** (`ZSYS_DOCUMENTI`, `MVFLPROV
 
 **Mensaje de "Analisi completata" simplificado (15/12/2026):** a pedido del usuario, ahora solo muestra 3 líneas (Nuovi, Modificati, Aziende/persone nuove), sin las instrucciones largas previas.
 
+15. **Formato de lectura mejorado en "Base Modifiche" (15/12/2026).** A pedido del usuario, se agregó una banda de color de fondo gris claro (`COLORE_BANDA_MODIFICHE`, RGB 242,242,242) que cubre las 2 filas completas (Originale + Modificata) de un mismo documento, alternando con el documento siguiente (sin color). El naranja existente (`RGB(255,196,120)`), que marca las celdas puntuales realmente cambiadas, se sigue aplicando por encima, solo en la fila "Modificata". Así se distingue de un vistazo dónde empieza/termina cada documento, y dentro de cada uno qué campo específico cambió.
+
 ## Sincronización 15/12/2026
 
 - Se conectó este repositorio a la sesión de Claude y se verificó su contenido contra la copia de trabajo real (OneDrive, carpeta "00 - Doc tecnica", el `.xlsm` que se usa para los tests).
