@@ -204,6 +204,52 @@ Option Explicit
 ' ImportoXml(NumeroSicuro(v)) su entrambi i lati (stessa coppia di
 ' funzioni gia' usata per generare l'XML), cosi' si confronta sempre lo
 ' stesso formato "0.00" indipendentemente dal tipo di partenza.
+'
+' 15/12/2026 (13): "Document date" in "Base Modifiche" mostrava DUE
+' formati diversi nella stessa colonna (riga Originale con una vera
+' Data leggibile, riga Modificata con il testo letterale "30-04-2026" -
+' segnalato dall'utente: "la columna documen date tiene dos formatos
+' diferentes"). Causa: "Base TP" ora porta "Document date" come TESTO
+' in formato "dd-mm-yyyy" (es. "30-04-2026"), non piu' un numero seriale
+' senza formato (vedi fix 12) - probabilmente cambiato un aggiornamento
+' della query Power Query a monte. Il ciclo che copia le 9 colonne da
+' Base TP a "Base Nuovi"/"Base Modifiche" (in Analizza) copiava il
+' valore grezzo cosi' com'era, quindi la cella risultava TESTO (non una
+' vera Data), e il formato numerico della colonna (gia' impostato come
+' data) non aveva alcun effetto su un testo - da qui l'aspetto "diverso"
+' rispetto alla riga Originale (quella, costruita da Base Consolidata,
+' e' gia' una vera Data - vedi fix 17). Aggiunta la funzione
+' DataVisualizzata (converte Data/numero seriale/testo ISO/testo
+' "dd-mm-yyyy" in una vera Data di Excel, lasciando invariato qualunque
+' altro formato non riconosciuto) e applicata SOLO alla colonna
+' "Document date" (indice 2) quando si copiano le righe in "Base Nuovi"
+' e "Base Modifiche" - le altre 8 colonne restano invariate. Riusata
+' anche dentro NormalizzaDataConfronto (ramo testo), cosi' anche il
+' confronto riconosce il nuovo formato "dd-mm-yyyy" invece di assumere
+' sempre l'ordine ISO "yyyy-mm-dd".
+'
+' 15/12/2026 (14): stesso problema del fix (13), ma su "Total (excl.
+' VAT)" e "Contact VAT number" - segnalato dall'utente subito dopo (13):
+' "veo Total (excl. VAT) tiene dos formatos diferentes y mira Contact
+' VAT number". Causa identica: il ciclo di copia in "Base Nuovi"/"Base
+' Modifiche" scriveva il valore GREZZO di ciascun lato, senza nessuna
+' normalizzazione per la VISUALIZZAZIONE (il confronto di Analizza,
+' invece, normalizza gia' entrambi internamente per decidere SE sono
+' uguali - vedi NumeroSicuro/NormalizzaPartitaIva sopra - ma quella
+' normalizzazione non veniva mai scritta in cella). Risultato: "Total
+' (excl. VAT)" mostrava un vero Numero nella riga Originale (da Base
+' Consolidata, es. 1226) e un TESTO con la virgola nella riga Modificata
+' (da Base TP, es. "1226,00"); "Contact VAT number" mostrava un Numero
+' senza prefisso nazione nella riga Originale (da Mappature/Base
+' Consolidata, es. 358755213) e un Testo con prefisso nella riga
+' Modificata (da Base TP, es. "GB358755213"). Fix: applicata la stessa
+' normalizzazione gia' usata per il confronto anche alla SCRITTURA in
+' cella - "Total (excl. VAT)" (colonna 4) si scrive sempre come vero
+' Numero (NumeroSicuro), "Contact VAT number" (colonna 7) si scrive
+' sempre come Testo (Trim$(CStr(...))) su ENTRAMBI i lati, cosi' almeno
+' il TIPO e' coerente; il prefisso nazione del VAT puo' ancora differire
+' tra Originale/Modificata (dato legittimamente diverso, non un bug di
+' formato) ma non appare piu' come "numero contro testo".
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -564,6 +610,10 @@ Sub Analizza()
             For i = 1 To N_DATA_COLS
                 If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
                     arrOutNuovi(r, i + OFFSET_NUOVI) = DataVisualizzata(arrTP(idxNuovi(r), i))
+                ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = NumeroSicuro(arrTP(idxNuovi(r), i))
+                ElseIf i = 7 Then   ' "Contact VAT number": sempre Testo, vedi nota 15/12/2026 (14)
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = Trim$(CStr(arrTP(idxNuovi(r), i)))
                 Else
                     arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
                 End If
@@ -595,6 +645,12 @@ Sub Analizza()
                 If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = DataVisualizzata(arrCo(idxModCo(r), i + 1))
                     arrOutMod(r * 2, i + OFFSET_MODIFICHE) = DataVisualizzata(arrTP(idxModTP(r), i))
+                ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
+                    arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = NumeroSicuro(arrCo(idxModCo(r), i + 1))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = NumeroSicuro(arrTP(idxModTP(r), i))
+                ElseIf i = 7 Then   ' "Contact VAT number": sempre Testo, vedi nota 15/12/2026 (14)
+                    arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = Trim$(CStr(arrCo(idxModCo(r), i + 1)))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = Trim$(CStr(arrTP(idxModTP(r), i)))
                 Else
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = arrCo(idxModCo(r), i + 1)
                     arrOutMod(r * 2, i + OFFSET_MODIFICHE) = arrTP(idxModTP(r), i)
