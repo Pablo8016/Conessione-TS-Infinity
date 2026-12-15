@@ -146,6 +146,22 @@ Option Explicit
 ' CaricaMappaturaPerCodice (chiave del dizionario) sia in
 ' RicostruisciBaseConsolidataDaInfinity (valore cercato), cosi' i due lati
 ' si confrontano nello stesso formato.
+'
+' 15/12/2026 (8b): anche dopo il fix (8), "Analizza" continuava a NON
+' riconoscere i documenti modificati - il Contact id ora risolveva
+' correttamente, ma il "Document id" che Infinity restituisce per
+' MVNUMDOC arriva come testo con un decimale finale (es. "151210.0"),
+' mentre "Document id" in Base TP e' un numero intero puro (151210,
+' Trim$(CStr(...)) = "151210" senza decimale). La colonna "Chiave" di
+' "Base Consolidata" e' testo puro (contiene "|", Excel non la riconosce
+' come numero), quindi conservava il valore letterale con ".0" - mai
+' uguale alla chiave "151210|151201" costruita da ChiaveDi su Base TP -
+' bug confermato in test il 15/12/2026 (stessi 10 documenti del fix (8),
+' ancora "nuovi" invece di "modificati" dopo aver applicato solo quel
+' fix). Aggiunta la funzione NormalizzaIdDocumento (toglie un eventuale
+' suffisso ".0" finale) e applicata al docId in
+' RicostruisciBaseConsolidataDaInfinity, prima di usarlo sia nella
+' colonna "Document id" sia nella "Chiave" di "Base Consolidata".
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -917,6 +933,19 @@ Private Function NormalizzaCodiceConto(ByVal s As String) As String
     NormalizzaCodiceConto = t
 End Function
 
+' Toglie un eventuale suffisso ".0" finale da un Document id ricevuto da
+' Infinity come testo (es. "151210.0" -> "151210"), per confrontarlo con
+' "Document id" di Base TP (numero intero puro, senza decimale) - vedi
+' nota 15/12/2026 (8b) in testa al modulo.
+Private Function NormalizzaIdDocumento(ByVal s As String) As String
+    Dim t As String
+    t = Trim$(s)
+    If Right$(t, 2) = ".0" Then
+        t = Left$(t, Len(t) - 2)
+    End If
+    NormalizzaIdDocumento = t
+End Function
+
 ' Divide MVDESART (scritto da XmlAddDocumento come tripName & " - Booking
 ' " & bookingNr) tornando a Trip name/Booking Nr separati. Usa l'ultima
 ' occorrenza del separatore, cosi' un Trip name che lo contenesse per
@@ -1088,7 +1117,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
 
         Dim rigaArr(1 To COL_ULTIMO_CAMPO_INFINITY) As Variant
         Dim docId As String
-        docId = Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC)))
+        docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC))))
         rigaArr(1) = docId & "|" & contactIdChiave
         rigaArr(2) = docId
         rigaArr(3) = arrDoc(rIn, COLDOC_MVDATDOC)
