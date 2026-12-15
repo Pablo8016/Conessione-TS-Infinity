@@ -381,8 +381,10 @@ Fine:
     ' "Genera XML" (macro "Carica" di Module1.bas).
     ImpostaPassoFlusso 4
 
+    ' 15/12/2026: tolta la navigazione automatica al foglio "Log" (su
+    ' richiesta dell'utente) - si resta nel foglio da cui si e' lanciata
+    ' la macro (pannello di controllo).
     MsgBox msgRiepilogo, vbInformation
-    OttieniFoglioLog.Activate
     Exit Sub
 
 ErroreConnect:

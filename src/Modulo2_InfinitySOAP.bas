@@ -220,11 +220,12 @@ ProssimoFile:
     ' Infinity) per permettere di correggere e ritentare l'invio.
     If nErrori = 0 Then ImpostaPassoFlusso 1
 
+    ' 15/12/2026: tolta la navigazione automatica al foglio "Log" (su
+    ' richiesta dell'utente) - si resta nel foglio da cui si e' lanciata
+    ' la macro (pannello di controllo).
     MsgBox "Invio a Infinity completato." & vbCrLf & _
            "File inviati con successo: " & nInviati & " (spostati in 'Storico\enviados')" & vbCrLf & _
-           "File con errori: " & nErrori & " (rimasti dove erano, da verificare)" & vbCrLf & vbCrLf & _
-           "Dettaglio completo (ContextId, ProcessId, esiti e log decodificato) nel foglio 'Log' (Tipo = '" & TIPO_LOG_INFINITY & "').", vbInformation
-    OttieniFoglioLog.Activate
+           "File con errori: " & nErrori & " (rimasti dove erano, da verificare)", vbInformation
     Exit Sub
 
 ErroreConnect:
