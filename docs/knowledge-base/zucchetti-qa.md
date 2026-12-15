@@ -57,7 +57,18 @@ Il campo `MVCODCON` deve riportare il **codice ESTERNO** del cliente (es. `"TP98
 
 **Perché serve:** senza i valori dell'enumerazione `ZCPAction`, non possiamo costruire correttamente un payload di Update.
 
-**Stato:** da richiedere.
+**✅ Confermato come BLOCCANTE REALE in test il 15/12/2026:** primo invio reale di un `Update_ZSYS_DOCUMENTI` del progetto (10 documenti modificati), rifiutato da Infinity con:
+
+```
+cvc-complex-type.4: l'attributo 'action' deve apparire sull'elemento
+"BO_ZSYS_DOCUMENTI_d". Riga: 21 Colonna: 28
+```
+
+Conferma pratica di quanto dedotto dallo XSD: `action` (`ZCPAction`) e' `use="required"` su `ZCPUpdateBOZSYS_DOCUMENTI_d`, NON su `ZCPAddBOZSYS_DOCUMENTI_d` - per questo nessun test precedente (solo `Add_`) aveva mai incontrato il problema. Blocca oggi TUTTO il flusso di modifica documenti.
+
+**Domanda concreta da fare a Zucchetti:** quali sono i valori validi di `action` su `BO_ZSYS_DOCUMENTI_d` in un `Update_ZSYS_DOCUMENTI`?
+
+**Stato:** da richiedere - ora BLOCCANTE per il flusso di modifica documenti.
 
 ---
 
