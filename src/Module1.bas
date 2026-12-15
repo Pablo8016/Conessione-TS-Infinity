@@ -562,7 +562,11 @@ Sub Analizza()
         For r = 1 To nNuovi
             arrOutNuovi(r, 1) = "Caricare"
             For i = 1 To N_DATA_COLS
-                arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
+                If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = DataVisualizzata(arrTP(idxNuovi(r), i))
+                Else
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
+                End If
             Next i
 
             Dim contactIdRiga As String, vatRiga As String
@@ -588,8 +592,13 @@ Sub Analizza()
             arrOutMod(r * 2, 1) = "Si"
             arrOutMod(r * 2, 2) = "Modificata"
             For i = 1 To N_DATA_COLS
-                arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = arrCo(idxModCo(r), i + 1)
-                arrOutMod(r * 2, i + OFFSET_MODIFICHE) = arrTP(idxModTP(r), i)
+                If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
+                    arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = DataVisualizzata(arrCo(idxModCo(r), i + 1))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = DataVisualizzata(arrTP(idxModTP(r), i))
+                Else
+                    arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = arrCo(idxModCo(r), i + 1)
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = arrTP(idxModTP(r), i)
+                End If
             Next i
 
             Dim codIvaStorico As Variant
@@ -684,13 +693,61 @@ Private Function NormalizzaDataConfronto(ByVal v As Variant) As String
             NormalizzaDataConfronto = Format(CDate(v), "yyyy-mm-dd")
             On Error GoTo 0
         Case Else
+            ' 15/12/2026 (13): prima si prova a riconoscere il valore come
+            ' data vera (ISO o "dd-mm-yyyy") tramite DataVisualizzata - se
+            ' ci riesce, si formatta "yyyy-mm-dd" come gli altri casi;
+            ' altrimenti si ricade sul vecchio comportamento (primi 10
+            ' caratteri), per non rompere un formato non previsto.
+            Dim vConv As Variant
+            vConv = DataVisualizzata(v)
+            If VarType(vConv) = vbDate Then
+                NormalizzaDataConfronto = Format(vConv, "yyyy-mm-dd")
+            Else
+                Dim s As String
+                s = Trim$(CStr(v))
+                If Len(s) >= 10 Then
+                    NormalizzaDataConfronto = Left$(s, 10)
+                Else
+                    NormalizzaDataConfronto = s
+                End If
+            End If
+    End Select
+End Function
+
+' Converte una "Document date" in qualunque rappresentazione la si trovi
+' (vera Data di Excel, numero seriale senza formato, testo ISO
+' "yyyy-mm-dd" con o senza ora/fuso, testo "dd-mm-yyyy") in una vera Data
+' di Excel - vedi nota 15/12/2026 (13) in testa al modulo. Se il valore
+' non corrisponde a nessuno di questi formati, lo ritorna INVARIATO
+' (meglio mostrare il dato grezzo che perderlo o romperlo).
+Private Function DataVisualizzata(ByVal v As Variant) As Variant
+    Select Case VarType(v)
+        Case vbDate
+            DataVisualizzata = v
+        Case vbDouble, vbSingle, vbInteger, vbLong, vbCurrency
+            On Error GoTo FallbackNumero
+            DataVisualizzata = CDate(v)
+            Exit Function
+FallbackNumero:
+            DataVisualizzata = v
+        Case Else
             Dim s As String
             s = Trim$(CStr(v))
-            If Len(s) >= 10 Then
-                NormalizzaDataConfronto = Left$(s, 10)
+            On Error GoTo FallbackTesto
+            If s Like "####-##-##*" Then
+                ' ISO "yyyy-mm-dd" (eventualmente con ora/fuso in coda)
+                DataVisualizzata = DataDaISO(Left$(s, 10))
+            ElseIf s Like "##-##-####" Then
+                ' "dd-mm-yyyy" (nuovo formato di Base TP, vedi nota 13)
+                Dim parti() As String
+                parti = Split(s, "-")
+                DataVisualizzata = DateSerial(CInt(parti(2)), CInt(parti(1)), CInt(parti(0)))
             Else
-                NormalizzaDataConfronto = s
+                DataVisualizzata = v
             End If
+            Exit Function
+FallbackTesto:
+            DataVisualizzata = v
     End Select
 End Function
 
