@@ -303,6 +303,25 @@ Option Explicit
 ' 16/12/2026 (sera) - REGOLA DI BUSINESS (amministrazione): i documenti
 ' ora si creano direttamente in stato "Confermato" invece di
 ' "Provvisorio" - vedi CFG_FLPROV_TEST sotto per il dettaglio completo.
+'
+' 16/12/2026 (notte) - BUG CRITICO RISOLTO: lettura "a blocco fisso" di
+' Base TP. Analizza leggeva le colonne dati 1..N_DATA_COLS come se
+' fossero sempre le prime 11 colonne CONSECUTIVE di Base TP, nell'ordine
+' fisso Document id..Booking Nr. Confermato in test il 16/12/2026 (sera)
+' che questo NON e' vero: nel workbook TEST reale, la query Power Query
+' dell'utente ha le colonne "Address"/"CAP" fisicamente posizionate TRA
+' "Contact VAT number" e "Sales type" (non in coda, come nelle colonne
+' extra TrovaCol), spostando "Sales type"/"Trip name"/"Booking Nr." di 2
+' posizioni fisiche a destra rispetto a quanto assunto dal codice. La
+' lettura posizionale (arrTP(r, i) con i=1..11) leggeva percio' i dati
+' di "Address"/"CAP"/"Sale type" al posto di "Sales type"/"Trip
+' name"/"Booking Nr.", corrompendo "Base Nuovi"/"Base Modifiche" (es.
+' codice paese finito sotto l'header "Contact VAT number", "Sales type"
+' finito in una colonna senza intestazione). Analizza ora mappa ciascuna
+' delle 11 colonne dati al suo NOME di intestazione (TrovaCol), non alla
+' sua posizione fisica - vedi MappaColonneDatiTP/LeggiArr sotto: funziona
+' indipendentemente da dove l'utente posiziona le colonne in Base TP,
+' purche' l'intestazione abbia il nome esatto atteso.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -617,10 +636,41 @@ Sub Analizza()
     ModoVeloce True
     Application.StatusBar = "Analisi in corso..."
 
+    ' 16/12/2026 (notte): lettura dell'INTERA larghezza usata di Base TP
+    ' (non solo le prime N_DATA_COLS colonne), e mappa per NOME di ognuna
+    ' delle 11 colonne dati alla sua posizione FISICA reale (colMapDati) -
+    ' vedi nota "BUG CRITICO RISOLTO" in testa al modulo. Cosi' l'ordine
+    ' fisico delle colonne in Base TP non conta piu'.
+    Dim lastColTP As Long
+    lastColTP = Foglio4.Cells(1, Foglio4.Columns.Count).End(xlToLeft).Column
+    If lastColTP < N_DATA_COLS Then lastColTP = N_DATA_COLS
+
     Dim arrTP As Variant
-    arrTP = Foglio4.Range(Foglio4.Cells(2, 1), Foglio4.Cells(lastRowTP, N_DATA_COLS)).Value
+    arrTP = Foglio4.Range(Foglio4.Cells(2, 1), Foglio4.Cells(lastRowTP, lastColTP)).Value
     Dim nRigheTP As Long
     nRigheTP = UBound(arrTP, 1)
+
+    Dim colMapDati As Variant
+    colMapDati = MappaColonneDatiTP(Foglio4)
+
+    ' 16/12/2026 (notte): avvisa SUBITO se qualche intestazione di Base TP
+    ' non corrisponde esattamente al nome atteso (es. refuso "Adress"
+    ' invece di "Address", o "Sale type" invece di "Sales type") - meglio
+    ' un avviso chiaro che un "Base Nuovi"/"Base Modifiche" con celle
+    ' vuote silenziose per quella colonna. Non blocca l'esecuzione: il
+    ' resto del foglio si popola comunque, solo quella colonna specifica
+    ' resta vuota finche' l'intestazione non viene corretta.
+    Dim mancantiTP As String
+    Dim iChk As Long
+    For iChk = 1 To N_DATA_COLS
+        If colMapDati(iChk) = 0 Then mancantiTP = mancantiTP & "- " & NomeColonnaDatiTP(iChk) & vbCrLf
+    Next iChk
+    If Len(mancantiTP) > 0 Then
+        MsgBox "ATTENZIONE: in 'Base TP' non ho trovato queste intestazioni con il nome ESATTO atteso " & _
+               "(maiuscole/minuscole incluse); le relative colonne resteranno vuote in 'Base Nuovi'/'Base Modifiche':" & vbCrLf & vbCrLf & _
+               mancantiTP & vbCrLf & _
+               "Controlla l'intestazione di 'Base TP' (nella query Power Query) e correggi il nome esatto.", vbExclamation
+    End If
 
     Dim lastRowCo As Long
     lastRowCo = UltimaRiga(Foglio5)
@@ -664,16 +714,16 @@ Sub Analizza()
                     Dim valCo As String, valTP As String
                     If i = 2 Then   ' "Document date": confronto normalizzato, vedi nota 15/12/2026 (8c)
                         valCo = NormalizzaDataConfronto(arrCo(rCo, i + 1))
-                        valTP = NormalizzaDataConfronto(arrTP(r, i))
+                        valTP = NormalizzaDataConfronto(LeggiArr(arrTP, r, colMapDati(i)))
                     ElseIf i = 6 Then   ' "Contact name": confronto insensibile all'ordine Nome/Cognome, vedi nota 15/12/2026 (8d)
                         valCo = NormalizzaNomeConfronto(CStr(arrCo(rCo, i + 1)))
-                        valTP = NormalizzaNomeConfronto(CStr(arrTP(r, i)))
+                        valTP = NormalizzaNomeConfronto(CStr(LeggiArr(arrTP, r, colMapDati(i))))
                     ElseIf i = 8 Then   ' "Contact VAT number" (indice spostato 7->8 il 16/12/2026, vedi nota in testa al modulo): confronto senza prefisso di nazione, vedi nota 15/12/2026 (8d)
                         valCo = LCase$(NormalizzaPartitaIva(CStr(arrCo(rCo, i + 1))))
-                        valTP = LCase$(NormalizzaPartitaIva(CStr(arrTP(r, i))))
+                        valTP = LCase$(NormalizzaPartitaIva(CStr(LeggiArr(arrTP, r, colMapDati(i)))))
                     ElseIf i = 4 Then   ' "Total (excl. VAT)": confronto numerico, vedi nota 15/12/2026 (8e)
                         valCo = ImportoXml(NumeroSicuro(arrCo(rCo, i + 1)))
-                        valTP = ImportoXml(NumeroSicuro(arrTP(r, i)))
+                        valTP = ImportoXml(NumeroSicuro(LeggiArr(arrTP, r, colMapDati(i))))
                     ElseIf i = 7 Or i = 9 Then
                         ' "Contact country" (7) / "Sales type" (9) - NUOVE il
                         ' 16/12/2026: "Base Consolidata" (ricostruita da
@@ -685,7 +735,7 @@ Sub Analizza()
                         valCo = "": valTP = ""
                     Else
                         valCo = Trim$(CStr(arrCo(rCo, i + 1)))
-                        valTP = Trim$(CStr(arrTP(r, i)))
+                        valTP = Trim$(CStr(LeggiArr(arrTP, r, colMapDati(i))))
                     End If
                     If valCo <> valTP Then
                         diffCols.Add i, True
@@ -708,13 +758,13 @@ Sub Analizza()
             arrOutNuovi(r, 1) = "Caricare"
             For i = 1 To N_DATA_COLS
                 If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
-                    arrOutNuovi(r, i + OFFSET_NUOVI) = DataVisualizzata(arrTP(idxNuovi(r), i))
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = DataVisualizzata(LeggiArr(arrTP, idxNuovi(r), colMapDati(i)))
                 ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
-                    arrOutNuovi(r, i + OFFSET_NUOVI) = NumeroSicuro(arrTP(idxNuovi(r), i))
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = NumeroSicuro(LeggiArr(arrTP, idxNuovi(r), colMapDati(i)))
                 ElseIf i = 8 Then   ' "Contact VAT number" (indice 7->8 il 16/12/2026): sempre Testo, vedi nota 15/12/2026 (14)
-                    arrOutNuovi(r, i + OFFSET_NUOVI) = Trim$(CStr(arrTP(idxNuovi(r), i)))
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = Trim$(CStr(LeggiArr(arrTP, idxNuovi(r), colMapDati(i))))
                 Else
-                    arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
+                    arrOutNuovi(r, i + OFFSET_NUOVI) = LeggiArr(arrTP, idxNuovi(r), colMapDati(i))
                 End If
             Next i
 
@@ -743,16 +793,16 @@ Sub Analizza()
             For i = 1 To N_DATA_COLS
                 If i = 2 Then   ' "Document date": converte in vera Data, vedi nota 15/12/2026 (13)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = DataVisualizzata(arrCo(idxModCo(r), i + 1))
-                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = DataVisualizzata(arrTP(idxModTP(r), i))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = DataVisualizzata(LeggiArr(arrTP, idxModTP(r), colMapDati(i)))
                 ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = NumeroSicuro(arrCo(idxModCo(r), i + 1))
-                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = NumeroSicuro(arrTP(idxModTP(r), i))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = NumeroSicuro(LeggiArr(arrTP, idxModTP(r), colMapDati(i)))
                 ElseIf i = 8 Then   ' "Contact VAT number" (indice 7->8 il 16/12/2026): sempre Testo, vedi nota 15/12/2026 (14)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = Trim$(CStr(arrCo(idxModCo(r), i + 1)))
-                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = Trim$(CStr(arrTP(idxModTP(r), i)))
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = Trim$(CStr(LeggiArr(arrTP, idxModTP(r), colMapDati(i))))
                 Else
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = arrCo(idxModCo(r), i + 1)
-                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = arrTP(idxModTP(r), i)
+                    arrOutMod(r * 2, i + OFFSET_MODIFICHE) = LeggiArr(arrTP, idxModTP(r), colMapDati(i))
                 End If
             Next i
 
