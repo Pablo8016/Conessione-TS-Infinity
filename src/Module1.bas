@@ -874,6 +874,60 @@ Private Function ChiaveDi(ByVal v1 As Variant, ByVal v2 As Variant) As String
     ChiaveDi = Trim$(CStr(v1)) & "|" & Trim$(CStr(v2))
 End Function
 
+' 16/12/2026 (notte) - vedi nota "BUG CRITICO RISOLTO" in testa al
+' modulo. Ritorna un array 1-based di N_DATA_COLS posizioni, dove
+' colMap(i) = colonna FISICA in Base TP (via TrovaCol, quindi per nome
+' di intestazione, non per posizione) della i-esima colonna dati
+' "ufficiale" (1 Document id ... 11 Booking Nr. - stesso ordine di
+' NomeColonnaDatiTP sotto). colMap(i) = 0 se l'intestazione non si trova
+' con il nome esatto atteso - vedi il controllo subito dopo la chiamata
+' in Analizza, che avvisa l'utente invece di leggere dati sbagliati.
+Private Function MappaColonneDatiTP(ws As Worksheet) As Variant
+    Dim m(1 To N_DATA_COLS) As Long
+    m(1) = TrovaCol(ws, KEY_HEADER_1)              ' "Document id"
+    m(2) = TrovaCol(ws, "Document date")
+    m(3) = TrovaCol(ws, "Document currency")
+    m(4) = TrovaCol(ws, "Total (excl. VAT)")
+    m(5) = TrovaCol(ws, KEY_HEADER_CLIENTE)         ' "Contact id"
+    m(6) = TrovaCol(ws, "Contact name")
+    m(7) = TrovaCol(ws, HEADER_CONTACT_COUNTRY)     ' "Contact country"
+    m(8) = TrovaCol(ws, HEADER_CONTACT_VAT)         ' "Contact VAT number"
+    m(9) = TrovaCol(ws, HEADER_SALES_TYPE)          ' "Sales type"
+    m(10) = TrovaCol(ws, "Trip name")
+    m(11) = TrovaCol(ws, "Booking Nr. (order_number)")
+    MappaColonneDatiTP = m
+End Function
+
+' Nomi leggibili delle 11 colonne dati, nello stesso ordine/indice di
+' MappaColonneDatiTP - solo per i messaggi di avviso all'utente.
+Private Function NomeColonnaDatiTP(ByVal i As Long) As String
+    Select Case i
+        Case 1: NomeColonnaDatiTP = "Document id"
+        Case 2: NomeColonnaDatiTP = "Document date"
+        Case 3: NomeColonnaDatiTP = "Document currency"
+        Case 4: NomeColonnaDatiTP = "Total (excl. VAT)"
+        Case 5: NomeColonnaDatiTP = "Contact id"
+        Case 6: NomeColonnaDatiTP = "Contact name"
+        Case 7: NomeColonnaDatiTP = "Contact country"
+        Case 8: NomeColonnaDatiTP = "Contact VAT number"
+        Case 9: NomeColonnaDatiTP = "Sales type"
+        Case 10: NomeColonnaDatiTP = "Trip name"
+        Case 11: NomeColonnaDatiTP = "Booking Nr. (order_number)"
+        Case Else: NomeColonnaDatiTP = "(colonna " & i & ")"
+    End Select
+End Function
+
+' Legge arr(r, col) in sicurezza: ritorna "" se col=0 (intestazione non
+' trovata in Base TP - vedi MappaColonneDatiTP) invece di sollevare un
+' errore "Subscript out of range" per indice di colonna non valido.
+Private Function LeggiArr(arr As Variant, ByVal r As Long, ByVal col As Long) As Variant
+    If col = 0 Then
+        LeggiArr = ""
+    Else
+        LeggiArr = arr(r, col)
+    End If
+End Function
+
 ' Riduce una data, che arrivi come vera Data di Excel o come testo
 ' ISO-8601 con ora/fuso (es. "2026-12-15T00:00:00+01:00", cosi' come la
 ' scrive "Base Consolidata" per i documenti letti da Infinity), alla sola
