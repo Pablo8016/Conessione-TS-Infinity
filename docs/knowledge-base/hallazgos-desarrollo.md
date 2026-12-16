@@ -237,3 +237,50 @@ Caso límite señalado por el usuario con una captura del MsgBox "Analisi comple
 **Cambio de código aplicado (`Module1.bas`):** la constante `CFG_FLPROV_TEST` pasa de `"S"` a `"N"`. Es el único cambio necesario — `XmlAddDocumento` ya escribe `MVFLPROV` a partir de esta constante para todo documento `Add_`/`Update_`, tanto desde "Base Nuovi" como desde "Base Modifiche".
 
 **Estado:** 🟢 implementado y sincronizado en el Project de Claude, en GitHub (este commit) y en la carpeta local OneDrive "00 - Doc tecnica". **No probado todavía contra Infinity real** — pendiente de un test del usuario para confirmar que el documento se crea con estado "Confermato" visible en la UI, como en la captura.
+
+## 27. BUG CRÍTICO: Analizza leía Base TP por posición fija de columna, no por nombre (16/12/2026, noche)
+
+**Tipo: Hallazgo técnico (bug de código, confirmado en test real) + corrección aplicada**
+
+### Contexto / cómo se encontró
+El usuario reportó, probando el workbook TEST: *"estoy viendo algo raro, mira el archivo 'Conessione_TP_-_Infinity TEST' la hoja de nuevos documentos, los encabezados y los datos parece no correctos"*.
+
+Se inspeccionó (solo lectura, vía openpyxl, nunca se abrió/editó el .xlsm) la hoja "Base TP" del workbook TEST real del usuario. Encabezados físicos reales encontrados:
+
+```
+1 Document id | 2 Document date | 3 Document currency | 4 Total (excl. VAT) |
+5 Contact id | 6 Contact name | 7 Contact country | 8 Contact VAT number |
+9 Adress | 10 CAP | 11 Sale type | 12 Trip name | 13 Booking Nr. (order_number)
+```
+
+### Causa raíz (dos problemas combinados)
+
+1. **Bug de código**: `Analizza` (Module1.bas) leía las 11 columnas de datos "oficiales" con una lectura **posicional fija**: `Foglio4.Range(..., Foglio4.Cells(lastRowTP, N_DATA_COLS))`, asumiendo que son siempre las 11 primeras columnas físicas, en orden consecutivo `...Contact VAT number, Sales type, Trip name, Booking Nr.`. En el Power Query real del usuario, las columnas "Address"/"CAP" quedaron insertadas *en medio* (entre VAT y Sales type), no al final. Esto desplazó físicamente Sales type/Trip name/Booking Nr. 2 posiciones a la derecha respecto de lo que el código asumía, haciendo que `arrTP(r,9)` leyera en realidad "Adress", `arrTP(r,10)` leyera "CAP", y `arrTP(r,11)` leyera "Sale type" — mientras que el verdadero Trip name/Booking Nr. (columnas físicas 12/13) nunca se leían.
+
+2. **Encabezados con errores de tipeo** en Base TP real: "**Adress**" (falta la segunda "d") y "**Sale type**" (falta la "s" final), en vez de los nombres exactos esperados por el código ("Address"/"Sales type").
+
+Esta combinación explica exactamente la corrupción reportada por el usuario en "Base Nuovi": el código de país ("BG") apareciendo bajo el encabezado "Contact VAT number", "Trip name"/"Booking Nr."/"Codice IVA" en blanco, y el valor de Sales type (p.ej. "Agencia") apareciendo en una columna sobrante sin encabezado.
+
+### Corrección aplicada (código)
+`Analizza` ahora:
+- Lee el array `arrTP` sobre el **ancho completo** de columnas usadas de Base TP (no solo las primeras `N_DATA_COLS`).
+- Mapea cada una de las 11 columnas de datos "oficiales" a su posición física real **por nombre de encabezado** (`TrovaCol`, nueva función `MappaColonneDatiTP`), no por posición fija.
+- Toda lectura `arrTP(r, i)` fue reemplazada por `LeggiArr(arrTP, r, colMapDati(i))`, que devuelve `""` si el encabezado correspondiente no se encontró (en vez de leer el dato equivocado).
+- Se agregó un `MsgBox` de advertencia al inicio de `Analizza` que lista exactamente qué encabezados de las 11 esperadas NO se encontraron con el nombre exacto, para que el usuario corrija el Power Query sin tener que investigar.
+- `AggiornaNuoveAziende` no necesitó cambios: ya usaba `TrovaCol` directamente (por nombre), y sigue funcionando correctamente ahora que `arrTP` es más ancho.
+
+Commit: `1679e86` ("Fix: Analizza lee Base TP por nombre de columna, no por posicion fija").
+
+### Pendiente — acción manual del usuario en Excel/Power Query
+Para que las columnas "Address" y "Sales type" se lean correctamente, el usuario debe corregir en Base TP (Power Query) los nombres exactos de encabezado (sensible a mayúsculas/minúsculas):
+- "Adress" → **"Address"**
+- "Sale type" → **"Sales type"**
+
+Hasta que no se corrijan, el código ahora avisa con un MsgBox claro en vez de mostrar datos corruptos silenciosamente.
+
+### Pendiente — actualización manual de encabezados (ya señalado antes, aún no hecho)
+- "Base Nuovi"/"Base Modifiche": agregar columnas "Contact country" y "Sales type" (ya están siendo escritas por el código pero las hojas no tienen el encabezado correspondiente).
+- "Nuove aziende e persone": agregar encabezados para columnas 18 ("Contact country") y 19 ("CAP") — ya se están escribiendo datos ahí (confirmado un valor "IT" en fila 2, columna 18 sin encabezado).
+
+### Estado
+🟢 Código corregido y sincronizado en los 3 lugares (Project doc, GitHub, OneDrive). 🟡 Pendiente de prueba real por el usuario tras corregir los 2 nombres de encabezado en Power Query.
