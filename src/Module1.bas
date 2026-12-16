@@ -1920,7 +1920,13 @@ Sub Carica()
                     ElseIf Len(codIvaDocMod) = 0 Then
                         nSaltatiMod = nSaltatiMod + 1
                     Else
-                        xmlDoc = xmlDoc & XmlAddDocumento(Foglio3, r, OFFSET_MODIFICHE, "Update_", infoMod, codIvaDocMod, contactIdMod)
+                        ' 16/12/2026 - Zucchetti (Andrea Gaggelli, mail 16/12 09:23) ha
+                        ' confermato che per aggiornare un documento gia' importato NON si
+                        ' usa Update_ZSYS_DOCUMENTI (che richiede l'attributo "action" su
+                        ' BO_ZSYS_DOCUMENTI_d, non ancora implementato - avrebbe dato errore
+                        ' XSD cvc-complex-type.4): basta reinviare Add_ZSYS_DOCUMENTI con lo
+                        ' STESSO MVSERIAL_K (Document id) del documento da aggiornare.
+                        xmlDoc = xmlDoc & XmlAddDocumento(Foglio3, r, OFFSET_MODIFICHE, "Add_", infoMod, codIvaDocMod, contactIdMod)
                         nDocumenti = nDocumenti + 1
                         righeDaCancellareMod.Add r, True
                         If r - 1 >= 2 Then righeDaCancellareMod.Add r - 1, True
