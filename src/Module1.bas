@@ -274,12 +274,31 @@ Option Explicit
 ' anche per le righe nuove e si scrive in "Nuove aziende e persone"
 ' (colonna 18, nuova) per uso futuro.
 '
-' PENDENTE (16/12/2026): quando "Contact country" = "IT" serve un
-' trattamento particolare, ancora da definire con l'utente - probabilmente
-' legato a un futuro campo "Indirizzo/Dirección" non ancora disponibile.
-' Non implementato: per ora "Contact country" si raccoglie e si salva ma
-' non altera nessuna logica esistente (OFNATION in Modulo3_NuoveAziende.bas
-' resta derivato dal prefisso del VAT, non da questa colonna).
+' 16/12/2026 (pomeriggio) - RISOLTO il PENDENTE sopra: regola definita con
+' l'utente per indirizzo/CAP/provincia di sede della nuova
+' azienda/persona (OFADDRESS/OFCAP/OFPROV, costruiti in
+' Modulo3_NuoveAziende.bas/CalcolaSedePrimaria, chiamata da
+' XmlAddAzienda/XmlAddPersona), basata su "Contact country":
+'   - 2 nuove colonne di Base TP: "Address" (HEADER_ADDRESS) e "CAP"
+'     (HEADER_CAP), valorizzate dalla query Power Query dell'utente SOLO
+'     per i clienti italiani (vedi sotto) - non fanno parte delle 11
+'     colonne dati "ufficiali" (N_DATA_COLS), sono lette a parte da
+'     AggiornaNuoveAziende con TrovaCol, come gia' per Contact country/
+'     Sales type.
+'   - AggiornaNuoveAziende le precompila in "Nuove aziende e persone":
+'     "Address" nella colonna 8 (storicamente "Localita'", RIUSATA come
+'     "Direccion" - testo libero, non piu' nome di una citta') e "CAP"
+'     nella nuova colonna 19, entrambe editabili dall'utente prima di
+'     "Caricare".
+'   - Se "Contact country" = "IT": OFADDRESS = "Direccion" (puo' restare
+'     vuoto, l'utente lo completa a mano); OFCAP = "CAP" (puo' restare
+'     vuoto); OFPROV non si invia (nessun dato di provincia strutturato
+'     ancora - PENDENTE per una fase futura).
+'   - Se "Contact country" <> "IT" (estero): OFADDRESS = "Direccion" se
+'     presente, altrimenti il letterale fisso "Street X"; OFCAP = SEMPRE
+'     "00000" (si ignora il contenuto della colonna "CAP"); OFPROV =
+'     SEMPRE "EE".
+' Vedi la nota completa e le costanti in testa a Modulo3_NuoveAziende.bas.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -293,6 +312,14 @@ Private Const HEADER_CONTACT_VAT As String = "Contact VAT number"
 ' come criterio di classificazione Azienda/Persona (vedi AggiornaNuoveAziende).
 Private Const HEADER_CONTACT_COUNTRY As String = "Contact country"
 Private Const HEADER_SALES_TYPE As String = "Sales type"
+
+' 16/12/2026: nuove colonne di Base TP per l'indirizzo di sede dei nuovi
+' clienti (vedi nota sopra e Modulo3_NuoveAziende.bas/CalcolaSedePrimaria).
+' Valorizzate dalla query Power Query dell'utente solo per i clienti
+' italiani; per l'estero AggiornaNuoveAziende le legge comunque (possono
+' restare vuote), la regola per paese decide cosa inviare a Infinity.
+Private Const HEADER_ADDRESS As String = "Address"
+Private Const HEADER_CAP As String = "CAP"
 Private Const SALES_TYPE_AGENCIA As String = "agencia"
 Private Const SALES_TYPE_DIRECTA As String = "directa"
 
@@ -929,12 +956,14 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
     End If
 
     Dim colContactId As Long, colContactName As Long, colVat As Long
-    Dim colCountry As Long, colSalesType As Long
+    Dim colCountry As Long, colSalesType As Long, colAddress As Long, colCap As Long
     colContactId = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
     colContactName = TrovaCol(Foglio4, "Contact name")
     colVat = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
     colCountry = TrovaCol(Foglio4, HEADER_CONTACT_COUNTRY)
     colSalesType = TrovaCol(Foglio4, HEADER_SALES_TYPE)
+    colAddress = TrovaCol(Foglio4, HEADER_ADDRESS)   ' NUOVA 16/12/2026, vedi nota in testa al modulo
+    colCap = TrovaCol(Foglio4, HEADER_CAP)            ' NUOVA 16/12/2026, vedi nota in testa al modulo
     If colContactId = 0 Then
         AggiornaNuoveAziende = 0
         Exit Function
@@ -969,11 +998,18 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
             If Not giaMappata And Not dizPendenti.Exists(chiave) Then
                 dizPendenti.Add chiave, True
                 Dim nomeAz As String, vatAz As String, paeseAz As String, salesTypeAz As String
+                Dim addressAz As String, capAz As String
                 If colContactName > 0 Then nomeAz = Trim$(CStr(arrTP(r, colContactName))) Else nomeAz = ""
                 vatAz = vat
                 If colCountry > 0 Then paeseAz = Trim$(CStr(arrTP(r, colCountry))) Else paeseAz = ""
                 If colSalesType > 0 Then salesTypeAz = LCase$(Trim$(CStr(arrTP(r, colSalesType)))) Else salesTypeAz = ""
-                nuovi.Add Array(contactId, nomeAz, vatAz, paeseAz, salesTypeAz)
+                If colAddress > 0 Then addressAz = Trim$(CStr(arrTP(r, colAddress))) Else addressAz = ""
+                ' CAP letto per cella (.Text, non dall'array arrTP): un CAP
+                ' tutto a zeri (es. "00000") o con zero iniziale perderebbe
+                ' le cifre se letto come numero dall'array in memoria -
+                ' stesso motivo di ValoreOFallback in Modulo3_NuoveAziende.bas.
+                If colCap > 0 Then capAz = Trim$(Foglio4.Cells(r + 1, colCap).Text) Else capAz = ""
+                nuovi.Add Array(contactId, nomeAz, vatAz, paeseAz, salesTypeAz, addressAz, capAz)
             End If
         End If
     Next r
@@ -993,13 +1029,16 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
     ' Layout "Nuove aziende e persone":
     '   1 Caricare | 2 Contact id | 3 Contact name | 4 Tipo |
     '   5 Forma giuridica | 6 Codice fiscale | 7 Partita IVA |
-    '   8 Localita' | 9 Tipo rapporto | 10 Mastro contabile |
-    '   11 Categoria contabile | 12 Codice IVA | 13 Conto Contabile Ricavo |
-    '   14 Codice Pagamento | 15 Cognome (solo Persona) |
-    '   16 Nome (solo Persona) | 17 Stato |
-    '   18 Contact country (NUOVA 16/12/2026 - raccolta per uso futuro,
-    '      PENDENTE la logica speciale quando vale "IT", vedi nota in
-    '      testa al modulo; non altera nessuna logica esistente)
+    '   8 Direccion (RIUSO 16/12/2026 della vecchia "Localita'" - testo
+    '      libero indirizzo, da "Address" di Base TP, va in OFADDRESS non
+    '      OFLOCAL, vedi Modulo3_NuoveAziende.bas) | 9 Tipo rapporto |
+    '   10 Mastro contabile | 11 Categoria contabile | 12 Codice IVA |
+    '   13 Conto Contabile Ricavo | 14 Codice Pagamento |
+    '   15 Cognome (solo Persona) | 16 Nome (solo Persona) | 17 Stato |
+    '   18 Contact country (NUOVA 16/12/2026 - decide la regola di
+    '      OFADDRESS/OFCAP/OFPROV, vedi Modulo3_NuoveAziende.bas) |
+    '   19 CAP (NUOVA 16/12/2026, da "CAP" di Base TP - va in OFCAP solo
+    '      per "Contact country" = "IT", vedi stesso modulo)
     '
     ' 16/12/2026: classificazione Azienda/Persona ora basata su "Sales
     ' type" ("agencia" -> Azienda, "directa" -> Persona), non piu' sul VAT
@@ -1012,11 +1051,14 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         Dim contactIdN As String, nomeN As String, vatN As String, tipoN As String, formaN As String
         Dim paeseN As String, salesTypeN As String, statoN As String
         Dim nomePersona As String, cognomePersona As String
+        Dim addressN As String, capN As String
         contactIdN = itm(0)
         nomeN = itm(1)
         vatN = itm(2)
         paeseN = itm(3)
         salesTypeN = itm(4)
+        addressN = itm(5)
+        capN = itm(6)
         statoN = ""
 
         If salesTypeN = SALES_TYPE_AGENCIA Then
@@ -1055,7 +1097,14 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         wsNuove.Cells(rigaScrittura, 5).Value = formaN
         wsNuove.Cells(rigaScrittura, 6).Value = "'" & vatN
         wsNuove.Cells(rigaScrittura, 7).Value = "'" & vatN
-        wsNuove.Cells(rigaScrittura, 8).Value = LOCALITA_DEFAULT_NA
+        ' 16/12/2026: colonna 8 ("Localita'") RIUSATA come "Direccion" -
+        ' testo libero dell'indirizzo, precompilato da "Address" di Base
+        ' TP (puo' restare vuoto, soprattutto per l'estero: la regola per
+        ' paese in Modulo3_NuoveAziende.bas/CalcolaSedePrimaria decide
+        ' cosa inviare a Infinity se e' vuoto). Niente piu' fallback
+        ' "N/D" qui: quel fallback era per OFLOCAL (citta'), ora fisso nel
+        ' modulo 3.
+        wsNuove.Cells(rigaScrittura, 8).Value = addressN
         wsNuove.Cells(rigaScrittura, 9).Value = TIPO_RAPPORTO_DEFAULT_NA
         wsNuove.Cells(rigaScrittura, 10).Value = "'" & MASTRO_CONTABILE_DEFAULT_NA
         wsNuove.Cells(rigaScrittura, 11).Value = "'" & CATEGORIA_CONTABILE_DEFAULT_NA
@@ -1066,6 +1115,8 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         wsNuove.Cells(rigaScrittura, 16).Value = nomePersona
         wsNuove.Cells(rigaScrittura, 17).Value = statoN
         wsNuove.Cells(rigaScrittura, 18).Value = paeseN
+        wsNuove.Cells(rigaScrittura, 19).NumberFormat = "@"   ' CAP come testo, per non perdere zeri iniziali/CAP tutto a zero
+        wsNuove.Cells(rigaScrittura, 19).Value = "'" & capN
         rigaScrittura = rigaScrittura + 1
     Next itm
 
@@ -1828,10 +1879,11 @@ End Function
 ' che fosse un separatore delle migliaia in stile europeo, es.
 ' "1.234,56") e poi convertiva la "," in ".". Questo rompeva qualunque
 ' importo che arrivasse gia' con il punto come separatore DECIMALE (es.
-' "365.75", come arriva da "Base TP"/TravelSpirit): il punto veniva
-' eliminato e "365.75" diventava "36575" (importo moltiplicato per 100) -
-' bug confermato in test il 14/12/2026 (MVPREZZO="36575.00" invece di
-' "365.75" per il documento del cliente TP99104).
+' "365.75", formato con cui TravelSpirit esporta i dati in "Base TP"):
+' il punto veniva eliminato e "365.75" diventava "36575" (importo
+' moltiplicato per 100) - bug confermato in test il 14/12/2026
+' (MVPREZZO="36575.00" invece di "365.75" per il documento del cliente
+' TP99104).
 '
 ' Corretta per riconoscere da sola il formato, guardando quali separatori
 ' compaiono nella stringa:

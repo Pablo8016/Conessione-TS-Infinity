@@ -192,3 +192,34 @@ Caso límite señalado por el usuario con una captura del MsgBox "Analisi comple
 3. Revisar/realinear manualmente el ancho de columnas fijas de "Base Nuovi"/"Base Modifiche"/"Base Consolidata" (pasan de 9+1=10 a 11+1=12 columnas de datos+Codice IVA).
 
 **Estado:** 🟡 código actualizado y sincronizado en GitHub (este commit) y en el Project de Claude; **no probado todavía** contra el workbook real con las 11 columnas — el usuario debe actualizar primero la Power Query y recompilar el VBA en Excel antes del próximo test.
+
+## 25. OFADDRESS/OFCAP/OFPROV al crear nuevas Aziende/Persone — regla IT vs. no-IT, columnas "Address"/"CAP" en Base TP (16/12/2026, tarde)
+
+**Pedido del usuario:** compartió dos capturas de la UI de Infinity (vista "Persona" > pestaña "RECAPITI", y vista "Azienda" > pestaña "SEDI"), ambas con los mismos campos de dirección (Indirizzo, Località, CAP, Nazione, Provincia). Preguntó si al crear una nueva Persona/Azienda también se puede enviar CAP/dirección/país (datos geográficos) a esos campos.
+
+**Resolución (PENDENTE del punto 24 anterior, ahora resuelto):** tras varias rondas de clarificación, la regla acordada con el usuario es:
+
+- **2 columnas nuevas en "Base TP"**, con los nombres exactos **"Address"** y **"CAP"** (estilo inglés, igual que las demás columnas de Base TP) — no forman parte de las 11 columnas "oficiales" (`N_DATA_COLS`), se leen aparte con `TrovaCol` en `AggiornaNuoveAziende` (Module1.bas), igual que ya se hacía para "Contact country"/"Sales type".
+- `AggiornaNuoveAziende` las precompila en "Nuove aziende e persone": **"Address"** va a la columna 8 (antes "Localita'", ahora **reutilizada como "Direccion"** — texto libre, ya no nombre de ciudad) y **"CAP"** va a una **columna 19 nueva**. Ambas editables por el usuario antes de "Caricare".
+- El CAP se lee con `.Text` directo de la celda (`Foglio4.Cells(r+1, colCap).Text`), no desde el array `arrTP` en memoria, porque un CAP todo a ceros (p.ej. "00000") o con cero inicial perdería esas cifras si se leyera como número — mismo motivo que ya tenía `ValoreOFallback` en Modulo3.
+- **Regla por país** (`CalcolaSedePrimaria`, nueva Sub en `Modulo3_NuoveAziende.bas`, llamada desde `XmlAddAzienda`/`XmlAddPersona`):
+  - **"Contact country" = "IT":** `OFADDRESS` = valor de "Direccion" (puede quedar vacío — el usuario debe completarlo a mano antes de "Caricare", no hay fallback automático para clientes italianos). `OFCAP` = valor de "CAP" (puede quedar vacío). `OFPROV` **no se envía** (sin dato de provincia estructurado todavía — **PENDENTE para una fase futura**, confirmado explícitamente por el usuario: "dejar OFPROV vacío/omitido para IT por ahora").
+  - **"Contact country" ≠ "IT" (estero):** `OFADDRESS` = "Direccion" si está presente, si no el literal fijo `"Street X"`. `OFCAP` = **SIEMPRE** `"00000"` (se ignora el contenido de la columna "CAP" para filas no-IT). `OFPROV` = **SIEMPRE** `"EE"`.
+- `OFLOCAL` (campo "Località"/ciudad del XML) ya no tiene una fuente de datos real — queda **siempre fijo a "N/D"** (`LOCALITA_FALLBACK`), sin importar el país.
+- Orden de los tags dentro de `BO_ZSYS_AZIENDE_00005`/`BO_ZSYS_PERSONE_00005` (según tracciato): `OFOFFICEID_K`, `OFADDRESS` (si no vacío), `OFLOCAL` (siempre), `OFPROV` (si no vacío), `OFCAP` (si no vacío), `OFNATION` (si se detectó, sin cambios respecto a la lógica existente).
+
+**Cambios de código aplicados (`Module1.bas`):**
+- Nuevas constantes `HEADER_ADDRESS = "Address"`, `HEADER_CAP = "CAP"`.
+- `AggiornaNuoveAziende`: nuevas variables `colAddress`/`colCap` (vía `TrovaCol`), lectura de `addressAz`/`capAz` por fila (CAP vía `.Text` de celda, ver arriba), escritura en columna 8 ("Direccion", sin fallback "N/D" — ese fallback ahora es solo de OFLOCAL, fijo en Modulo3) y columna 19 nueva ("CAP", con `NumberFormat = "@"` para no perder ceros).
+
+**Cambios de código aplicados (`Modulo3_NuoveAziende.bas`):**
+- Nuevas constantes `STREET_FALLBACK_ESTERO = "Street X"`, `CAP_FISSO_ESTERO = "00000"`, `PROV_FISSA_ESTERO = "EE"`, `CODICE_PAESE_ITALIA = "IT"`, y `COL_CAP = 19`.
+- Nueva Sub `CalcolaSedePrimaria` (ver regla arriba).
+- `XmlAddAzienda`/`XmlAddPersona` reescritas: ya no usan `ValoreOFallback(..., COL_LOCALITA, LOCALITA_FALLBACK)` para `OFLOCAL` — ahora llaman a `CalcolaSedePrimaria` y escriben `OFADDRESS`/`OFLOCAL` (fijo)/`OFPROV` (condicional)/`OFCAP` (condicional) en el orden del tracciato.
+- Comentarios de cabecera y de columnas actualizados: columna H ahora documentada como "Direccion", columna S (19) como "CAP".
+
+**Qué falta hacer en el Excel real (no implementado desde aquí, restricción del usuario de no tocar el workbook en vivo):**
+1. Que la Power Query de "Base TP" produzca las columnas "Address"/"CAP" (puede ser solo para clientes IT; para el resto pueden quedar vacías, la regla por país ya lo contempla).
+2. Agregar manualmente en "Nuove aziende e persone" los encabezados de columna 8 (renombrar de "Localita'" a algo como "Direccion") y columna 19 (nuevo encabezado "CAP").
+
+**Estado:** 🟡 código actualizado y sincronizado en el Project de Claude y en GitHub (este commit) y en la carpeta local OneDrive "00 - Doc tecnica"; **no probado todavía** contra el workbook real — pendiente de que el usuario actualice la Power Query y los encabezados de "Nuove aziende e persone" antes del próximo test. **PENDENTE explícito:** OFPROV para clientes IT queda sin enviar hasta que exista un dato de provincia estructurado (fase futura).

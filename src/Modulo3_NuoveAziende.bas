@@ -23,12 +23,33 @@ Option Explicit
 '
 ' 16/12/2026: "Nuove aziende e persone" ha una nuova colonna 18 "Contact
 ' country" (vedi COL_CONTACT_COUNTRY sotto), popolata da Module1.bas con
-' il codice ISO a 2 lettere ricevuto da Base TP. Questo modulo non la usa
-' ancora per nessuna logica (non entra in XmlAddAzienda/XmlAddPersona,
-' che continuano a derivare OFNATION dal prefisso di Partita
-' IVA/Codice fiscale, vedi EstraiNazioneDaCodice) - PENDENTE: definire
-' con l'utente il trattamento quando "Contact country" = "IT" (vedi nota
-' in testa a Module1.bas).
+' il codice ISO a 2 lettere ricevuto da Base TP.
+'
+' 16/12/2026 (pomeriggio) - RISOLTO il PENDENTE sopra: regola definita
+' con l'utente per indirizzo/CAP/provincia di sede (OFADDRESS/OFCAP/
+' OFPROV dentro BO_ZSYS_AZIENDE_00005/BO_ZSYS_PERSONE_00005), basata su
+' "Contact country":
+'   - La colonna H di questo foglio, storicamente "Localita'" (mappata a
+'     OFLOCAL), e' RIUSATA come "Direccion": testo libero dell'indirizzo
+'     completo, precompilato da Module1.bas dalla nuova colonna "Address"
+'     di Base TP (quando il Power Query dell'utente la valorizza), ed
+'     editabile dall'utente prima di "Caricare". NON e' piu' il nome di
+'     una citta': il suo contenuto va interamente in OFADDRESS, non in
+'     OFLOCAL (vedi XmlAddAzienda/XmlAddPersona). OFLOCAL, non avendo un
+'     dato di citta' reale, resta fisso a "N/D" (LOCALITA_FALLBACK).
+'   - Nuova colonna 19 "CAP" (vedi COL_CAP sotto), precompilata da
+'     Module1.bas dalla nuova colonna "CAP" di Base TP, editabile.
+'   - Se "Contact country" (colonna 18) = "IT": OFADDRESS = contenuto di
+'     "Direccion" (puo' restare vuoto: in tal caso l'utente deve
+'     completarlo a mano prima di "Caricare", non c'e' un default
+'     automatico per i clienti italiani); OFCAP = contenuto di "CAP"
+'     (puo' restare vuoto); OFPROV NON si invia (non abbiamo ancora un
+'     dato di provincia strutturato - PENDENTE per una fase futura).
+'   - Se "Contact country" <> "IT" (estero): OFADDRESS = contenuto di
+'     "Direccion" se presente, altrimenti il letterale fisso "Street X";
+'     OFCAP = SEMPRE "00000" (si ignora il contenuto della colonna "CAP",
+'     che per l'estero non viene valorizzata); OFPROV = SEMPRE "EE".
+' Vedi MappaNazioneIso3/EstraiNazioneDaCodice per OFNATION, invariato.
 '
 ' Chiave di abbinamento TravelSpirit <-> Infinity: il "Contact id" di
 ' TravelSpirit viene scritto in COTITLEADD (solo Aziende) e, per
@@ -152,7 +173,11 @@ Private Const TIPO_LOG_NUOVE_AZIENDE As String = "Log Nuove Aziende"
 ' cancellata senza scrivere nulla): normalmente Module1.bas (AggiornaNuoveAziende)
 ' precompila gia' questi valori per ogni riga nuova, quindi questi fallback
 ' sono una rete di sicurezza, non il percorso normale.
-Private Const LOCALITA_FALLBACK As String = "N/D"
+Private Const LOCALITA_FALLBACK As String = "N/D"   ' usato SOLO per OFLOCAL (non abbiamo un dato di citta' reale - vedi nota 16/12/2026 in testa al modulo)
+Private Const STREET_FALLBACK_ESTERO As String = "Street X"   ' OFADDRESS per clienti non-IT quando "Direccion" e' vuota (vedi nota 16/12/2026)
+Private Const CAP_FISSO_ESTERO As String = "00000"             ' OFCAP per clienti non-IT, SEMPRE, qualunque sia il contenuto della colonna "CAP" (vedi nota 16/12/2026)
+Private Const PROV_FISSA_ESTERO As String = "EE"               ' OFPROV per clienti non-IT, SEMPRE (vedi nota 16/12/2026)
+Private Const CODICE_PAESE_ITALIA As String = "IT"
 Private Const TIPO_RAPPORTO_FALLBACK As String = "C"
 Private Const MASTRO_CONTABILE_FALLBACK As String = "0103020103"
 Private Const CATEGORIA_CONTABILE_FALLBACK As String = "DV"
@@ -173,7 +198,9 @@ Private Const PREFISSO_NOTA As String = "TravelSpirit: "
 '   E = Forma giuridica (COFORGIU) - default "ALT" (Azienda) / "PER" (Persona)
 '   F = Codice fiscale (COFISCALCODE) - default = Partita IVA
 '   G = Partita IVA (COIVA)
-'   H = Localita' (OFLOCAL) - default "N/D"
+'   H = Direccion (indirizzo completo, testo libero) - va in OFADDRESS,
+'       NON in OFLOCAL (RIUSO 16/12/2026 della vecchia colonna "Localita'";
+'       OFLOCAL resta fisso a "N/D", vedi nota in testa al modulo)
 '   I = Tipo rapporto (ANTIPCON_K) - default "C" (Cliente; "F" = Fornitore)
 '   J = Mastro contabile (ANCONSUP) - default "0103020103"
 '   K = Categoria contabile (ANCATCON) - default "DV"
@@ -183,9 +210,12 @@ Private Const PREFISSO_NOTA As String = "TravelSpirit: "
 '   O = Cognome (COSURNAME) - solo Persona, OBBLIGATORIO se Tipo=Persona
 '   P = Nome (CONAME) - solo Persona, OBBLIGATORIO se Tipo=Persona
 '   Q = Stato (esito ultimo tentativo di caricamento)
-'   R = Contact country (NUOVA 16/12/2026, codice ISO 2 lettere) - solo
-'       raccolta/visualizzazione, non ancora usata da nessuna chiamata
-'       SOAP di questo modulo (vedi nota in testa al modulo, PENDENTE)
+'   R = Contact country (NUOVA 16/12/2026, codice ISO 2 lettere) - decide
+'       la regola di OFADDRESS/OFCAP/OFPROV in XmlAddAzienda/XmlAddPersona
+'       (vedi nota in testa al modulo)
+'   S = CAP (NUOVA 16/12/2026) - va in OFCAP solo per "Contact country"
+'       = "IT"; per l'estero si invia sempre "00000" ignorando questa
+'       colonna (vedi nota in testa al modulo)
 Private Const COL_CARICARE As Long = 1
 Private Const COL_CONTACT_ID As Long = 2
 Private Const COL_CONTACT_NAME As Long = 3
@@ -204,6 +234,7 @@ Private Const COL_COGNOME As Long = 15
 Private Const COL_NOME As Long = 16
 Private Const COL_STATO As Long = 17
 Private Const COL_CONTACT_COUNTRY As Long = 18   ' NUOVA 16/12/2026, vedi nota in testa al modulo
+Private Const COL_CAP As Long = 19                ' NUOVA 16/12/2026, vedi nota in testa al modulo
 
 ' =======================================================================
 ' MACRO: crea in Infinity le aziende/persone marcate "Caricare" in
@@ -626,10 +657,46 @@ Private Function MappaNazioneIso3(ByVal iso2 As String) As String
 End Function
 
 ' ---------------------------------------------------------------------
+' Calcola OFADDRESS/OFCAP/OFPROV per la sede primaria di una riga,
+' secondo la regola decisa con l'utente il 16/12/2026 (vedi nota in testa
+' al modulo), in base a "Contact country" (colonna 18):
+'   - IT: OFADDRESS = "Direccion" (colonna H, puo' restare vuoto - in tal
+'     caso l'utente deve completarlo a mano prima di "Caricare"); OFCAP =
+'     "CAP" (colonna 19, puo' restare vuoto); OFPROV non si invia.
+'   - non-IT: OFADDRESS = "Direccion" se presente, altrimenti
+'     STREET_FALLBACK_ESTERO ("Street X"); OFCAP = SEMPRE
+'     CAP_FISSO_ESTERO ("00000"); OFPROV = SEMPRE PROV_FISSA_ESTERO ("EE").
+' Scrive i 3 risultati nei parametri ByRef (OFADDRESS/OFCAP sempre
+' valorizzati, salvo il caso IT con celle vuote; OFPROV vuoto = non
+' scrivere il tag).
+' ---------------------------------------------------------------------
+Private Sub CalcolaSedePrimaria(ws As Worksheet, r As Long, paese As String, _
+                                 ByRef ofAddress As String, ByRef ofCap As String, ByRef ofProv As String)
+    Dim direccion As String, capCella As String
+    direccion = Trim$(CStr(ws.Cells(r, COL_LOCALITA).Value))   ' colonna H, riusata come "Direccion" - vedi nota in testa al modulo
+    capCella = Trim$(ws.Cells(r, COL_CAP).Text)
+
+    If UCase$(Trim$(paese)) = CODICE_PAESE_ITALIA Then
+        ofAddress = direccion            ' puo' restare vuoto: l'utente lo completa a mano prima di "Caricare"
+        ofCap = capCella                  ' puo' restare vuoto
+        ofProv = ""                       ' non si invia OFPROV per IT (nessun dato di provincia strutturato ancora - PENDENTE)
+    Else
+        If Len(direccion) > 0 Then
+            ofAddress = direccion
+        Else
+            ofAddress = STREET_FALLBACK_ESTERO
+        End If
+        ofCap = CAP_FISSO_ESTERO          ' SEMPRE "00000" per l'estero, si ignora il contenuto della colonna "CAP"
+        ofProv = PROV_FISSA_ESTERO        ' SEMPRE "EE" per l'estero
+    End If
+End Sub
+
+' ---------------------------------------------------------------------
 ' Costruisce il blocco Add_ZSYS_AZIENDE per una riga "Azienda" di
 ' "Nuove aziende e persone". Include la sede primaria
-' (BO_ZSYS_AZIENDE_00005) con OFOFFICEID_K, OFLOCAL e (se rilevata)
-' OFNATION valorizzati.
+' (BO_ZSYS_AZIENDE_00005) con OFOFFICEID_K, OFADDRESS, OFLOCAL, OFPROV
+' (se prevista), OFCAP e (se rilevata) OFNATION valorizzati - ordine dei
+' tag come da ZSYS_AZIENDE_TRACCIATO.txt.
 ' 14/12/2026: COFISCALCODE/COIVA vengono ripuliti da un eventuale
 ' prefisso nazione (vedi EstraiNazioneDaCodice) prima dell'invio.
 ' 14/12/2026 (corretto, vedi nota in testa al modulo): il prefisso
@@ -637,17 +704,24 @@ End Function
 ' come ELEMENTO FIGLIO <OFNATION> dentro <ZSYS_AZIENDE_00005> (non come
 ' attributo di Add_ZSYS_AZIENDE) - questo e' il formato richiesto dal
 ' tracciato ufficiale ed evita l'errore "Tipo non corrispondente".
+' 16/12/2026: aggiunti OFADDRESS/OFCAP/OFPROV secondo la regola per
+' paese di CalcolaSedePrimaria (vedi nota in testa al modulo). OFLOCAL
+' resta fisso a LOCALITA_FALLBACK ("N/D"): non abbiamo un dato di citta'
+' reale, la colonna "Localita'" e' stata riusata per "Direccion".
 ' ---------------------------------------------------------------------
 Private Function XmlAddAzienda(ws As Worksheet, r As Long) As String
     Dim contactId As String, nome As String, forma As String
-    Dim codFiscale As String, piva As String, localita As String
+    Dim codFiscale As String, piva As String, paese As String
     contactId = Trim$(CStr(ws.Cells(r, COL_CONTACT_ID).Value))
     nome = Trim$(CStr(ws.Cells(r, COL_CONTACT_NAME).Value))
     forma = Trim$(CStr(ws.Cells(r, COL_FORMA_GIURIDICA).Value))
     If Len(forma) = 0 Then forma = "ALT"
     codFiscale = Trim$(ws.Cells(r, COL_CODICE_FISCALE).Text)   ' .Text, non .Value: vedi nota in ValoreOFallback (rischio zero iniziale perso)
     piva = Trim$(ws.Cells(r, COL_PARTITA_IVA).Text)            ' idem
-    localita = ValoreOFallback(ws, r, COL_LOCALITA, LOCALITA_FALLBACK)
+    paese = Trim$(CStr(ws.Cells(r, COL_CONTACT_COUNTRY).Value))
+
+    Dim ofAddress As String, ofCap As String, ofProv As String
+    CalcolaSedePrimaria ws, r, paese, ofAddress, ofCap, ofProv
 
     Dim nazione As String
     nazione = EstraiNazioneDaCodice(piva)                           ' toglie un eventuale prefisso nazione dalla partita IVA, se presente
@@ -675,7 +749,16 @@ Private Function XmlAddAzienda(ws As Worksheet, r As Long) As String
     s = s & "    <BO_ZSYS_AZIENDE_00005>" & vbCrLf
     s = s & "      <ZSYS_AZIENDE_00005>" & vbCrLf
     s = s & "        <OFOFFICEID_K>" & XmlEscM3(codice) & "</OFOFFICEID_K>" & vbCrLf
-    s = s & "        <OFLOCAL>" & XmlEscM3(localita) & "</OFLOCAL>" & vbCrLf
+    If Len(ofAddress) > 0 Then
+        s = s & "        <OFADDRESS>" & XmlEscM3(ofAddress) & "</OFADDRESS>" & vbCrLf
+    End If
+    s = s & "        <OFLOCAL>" & XmlEscM3(LOCALITA_FALLBACK) & "</OFLOCAL>" & vbCrLf
+    If Len(ofProv) > 0 Then
+        s = s & "        <OFPROV>" & XmlEscM3(ofProv) & "</OFPROV>" & vbCrLf
+    End If
+    If Len(ofCap) > 0 Then
+        s = s & "        <OFCAP>" & XmlEscM3(ofCap) & "</OFCAP>" & vbCrLf
+    End If
     If Len(nazioneIso3) > 0 Then
         s = s & "        <OFNATION>" & XmlEscM3(nazioneIso3) & "</OFNATION>" & vbCrLf
     End If
@@ -696,10 +779,13 @@ End Function
 ' XmlAddAzienda per COFISCALCODE/COIVA/OFNATION - OFNATION, se rilevato,
 ' va come elemento figlio <OFNATION> dentro <ZSYS_PERSONE_00005>, in ISO
 ' Alpha-3 (MappaNazioneIso3), non come attributo Alpha-2.
+' 16/12/2026: stesso fix di XmlAddAzienda per OFADDRESS/OFCAP/OFPROV
+' (vedi CalcolaSedePrimaria e nota in testa al modulo). OFLOCAL resta
+' fisso a LOCALITA_FALLBACK ("N/D").
 ' ---------------------------------------------------------------------
 Private Function XmlAddPersona(ws As Worksheet, r As Long) As String
     Dim contactId As String, cognome As String, nome As String, forma As String
-    Dim codFiscale As String, piva As String, localita As String
+    Dim codFiscale As String, piva As String, paese As String
     contactId = Trim$(CStr(ws.Cells(r, COL_CONTACT_ID).Value))
     cognome = Trim$(CStr(ws.Cells(r, COL_COGNOME).Value))
     nome = Trim$(CStr(ws.Cells(r, COL_NOME).Value))
@@ -707,7 +793,10 @@ Private Function XmlAddPersona(ws As Worksheet, r As Long) As String
     If Len(forma) = 0 Then forma = "PER"
     codFiscale = Trim$(ws.Cells(r, COL_CODICE_FISCALE).Text)
     piva = Trim$(ws.Cells(r, COL_PARTITA_IVA).Text)
-    localita = ValoreOFallback(ws, r, COL_LOCALITA, LOCALITA_FALLBACK)
+    paese = Trim$(CStr(ws.Cells(r, COL_CONTACT_COUNTRY).Value))
+
+    Dim ofAddress As String, ofCap As String, ofProv As String
+    CalcolaSedePrimaria ws, r, paese, ofAddress, ofCap, ofProv
 
     Dim nazione As String
     nazione = EstraiNazioneDaCodice(piva)
@@ -735,7 +824,16 @@ Private Function XmlAddPersona(ws As Worksheet, r As Long) As String
     s = s & "    <BO_ZSYS_PERSONE_00005>" & vbCrLf
     s = s & "      <ZSYS_PERSONE_00005>" & vbCrLf
     s = s & "        <OFOFFICEID_K>" & XmlEscM3(codice) & "</OFOFFICEID_K>" & vbCrLf
-    s = s & "        <OFLOCAL>" & XmlEscM3(localita) & "</OFLOCAL>" & vbCrLf
+    If Len(ofAddress) > 0 Then
+        s = s & "        <OFADDRESS>" & XmlEscM3(ofAddress) & "</OFADDRESS>" & vbCrLf
+    End If
+    s = s & "        <OFLOCAL>" & XmlEscM3(LOCALITA_FALLBACK) & "</OFLOCAL>" & vbCrLf
+    If Len(ofProv) > 0 Then
+        s = s & "        <OFPROV>" & XmlEscM3(ofProv) & "</OFPROV>" & vbCrLf
+    End If
+    If Len(ofCap) > 0 Then
+        s = s & "        <OFCAP>" & XmlEscM3(ofCap) & "</OFCAP>" & vbCrLf
+    End If
     If Len(nazioneIso3) > 0 Then
         s = s & "        <OFNATION>" & XmlEscM3(nazioneIso3) & "</OFNATION>" & vbCrLf
     End If
