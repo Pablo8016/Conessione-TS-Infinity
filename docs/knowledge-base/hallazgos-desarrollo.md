@@ -361,3 +361,19 @@ En vez de seguir con el workaround cliente por cliente (~300 casos), se le pidi�
 
 ### Estado
 🟢 Workaround confirmado y funcionando (3/3 clientes del caso original, documentos reenviados y aceptados). 🟡 Pendiente respuesta de Zucchetti sobre la solución de raíz (codigo interno siempre). 🟡 Pendiente decidir qué hacer con los 309 candidatos restantes (bloqueado por falta de valores confiables de Mastro/Categoria/Conto Ricavo por cliente) y los 2 sin VAT. 🟡 Pendiente limpiar o informar a Zucchetti sobre el duplicado de test ANCODICE 2653 (sin impacto real, ambiente de test).
+
+---
+
+## Requisito pendiente #30 — Filtro de fechas "desde-hasta" para "Aggiorna" (solicitado por administración, 16/12/2026)
+
+**Tipo:** Requisito de cliente (administración), NO HALLAZGO. Pendiente de implementar.
+
+**Pedido textual:** administración pidió poder ingresar un rango de fechas "desde-hasta" para correr la actualización. Actualmente "Aggiorna" baja TODO lo que hay en TravelSpirit (Base TP, vía la query Power Query); administración quiere que se baje solo lo que coincida con el rango de fechas ingresado por ellos.
+
+**Estado:** solo recordatorio/registro del requisito — sin análisis de implementación ni decisión de diseño todavía. A definir en una futura sesión:
+- Dónde se ingresa el rango (celdas en el foglio "Main", inputbox, parámetros de la query Power Query).
+- Sobre qué columna de fecha se filtra (probablemente "Document date" de Base TP/TravelSpirit).
+- Si el filtro se aplica en la query Power Query (parámetro de consulta, más eficiente) o después, en VBA, sobre el array ya descargado.
+- Si afecta también a "Mappature"/"Base Consolidata" (que se leen de Infinity, no de TravelSpirit) o solo a "Base TP".
+
+**Próximo paso:** retomar con el usuario cuando se continúe el desarrollo, para definir el diseño antes de tocar código.
