@@ -284,3 +284,30 @@ Hasta que no se corrijan, el código ahora avisa con un MsgBox claro en vez de m
 
 ### Estado
 🟢 Código corregido y sincronizado en los 3 lugares (Project doc, GitHub, OneDrive). 🟡 Pendiente de prueba real por el usuario tras corregir los 2 nombres de encabezado en Power Query.
+
+## 28. Confirmado por Zucchetti: usar siempre Add_ZSYS_DOCUMENTI (nunca Update_) para actualizar un documento existente (16/12/2026)
+
+**Tipo: Información confirmada + corrección aplicada (bug no probado aún, detectado antes de que ocurriera en producción/test real)**
+
+### Contexto
+Pablo le había preguntado a Zucchetti sobre un error encontrado al generar `Update_ZSYS_DOCUMENTI` (mail 15/12): `cvc-complex-type.4: l'attributo 'action' deve apparire sull'elemento "BO_ZSYS_DOCUMENTI_d"`.
+
+**Respuesta de Zucchetti (Andrea Gaggelli, 16/12/2026 09:23):**
+
+> *"Per aggiornare i documenti già importati, basta reinviare un nuovo XML (Identico a come lo state già passando), sempre con "Add_" e con lo stesso TAG "MVSERIAL_K". ES. se ripassate un XML con il TAG MVSERIAL_K="7505" Verrà aggiornato il documento n. 7505 del 17/09/2026 con le nuove informazioni."*
+
+Es decir: **nunca hace falta usar `Update_ZSYS_DOCUMENTI`**. Alcanza con volver a mandar `Add_ZSYS_DOCUMENTI` con el mismo `MVSERIAL_K` (Document id) para que Infinity actualice el documento existente en vez de crear uno nuevo.
+
+### Problema que esto evita
+`Carica` (Module1.bas) generaba los documentos de "Base Modifiche" con `Update_ZSYS_DOCUMENTI`, que requiere el atributo `action` en el elemento `BO_ZSYS_DOCUMENTI_d` — atributo que **nunca implementamos**. Esto hubiera fallado con el mismo error XSD (`cvc-complex-type.4`) apenas se intentara cargar la primera modificación real de un documento. No se había detectado antes porque hasta ahora no se había probado el flujo de "Base Modifiche" end-to-end contra Infinity.
+
+### Corrección aplicada
+`Carica` ahora genera **siempre** `Add_ZSYS_DOCUMENTI` (nunca `Update_`), tanto para documentos nuevos (Base Nuovi) como para modificados (Base Modifiche) — el mismo `MVSERIAL_K` (Document id) hace que Infinity lo trate como actualización del documento existente.
+
+Commit: `820aabd`.
+
+### Otra info útil de este mail (no requiere acción de código)
+- **Plazo estimado para pasar a producción**, según Zucchetti: ~30 minutos de trabajo de su lado, porque toda la configuración ya se hizo en producción y de ahí se clonó el ambiente de test. Falta: (1) reactivar los controles de longitud de los TAG XML en producción, y (2) exponer en producción las queries de exportación de anagrafiche/documenti (hoy solo están en test). El resto de la configuración ya es igual; solo cambia el link WSDL (apuntar a producción en vez de test).
+
+### Estado
+🟢 Corregido y sincronizado en los 3 lugares, antes de haber sido efectivamente probado contra Infinity (se detectó por análisis del mail, no por un test fallido real). Pendiente: probar una modificación real de un documento (Base Modifiche → Carica → Invia a Infinity) para confirmar que ahora funciona.
