@@ -311,3 +311,53 @@ Commit: `820aabd`.
 
 ### Estado
 🟢 Corregido y sincronizado en los 3 lugares, antes de haber sido efectivamente probado contra Infinity (se detectó por análisis del mail, no por un test fallido real). Pendiente: probar una modificación real de un documento (Base Modifiche → Carica → Invia a Infinity) para confirmar que ahora funciona.
+
+## 29. Error 305 "MVCODCON non presente in archivio" para clientes pre-existentes a la herramienta — causa raíz, workaround validado y limitaciones (16/12/2026)
+
+**Tipo: Hallazgo + workaround validado empíricamente (no requiere cambio de código) + propuesta enviada a Zucchetti para resolución definitiva**
+
+### Contexto
+Al enviar documentos reales (`ZSYS_DOCUMENTI_20261216_153941.xml`, 16/12 15:39) para 3 clientes — Contact id 5862 (The Natural Adventure Company Ltd, ANCODICE 221), 9121 (UTracks North America, ANCODICE 225), 8144 (ASI Reisen GmbH, ANCODICE 286) — Infinity rechazó los 3 con:
+
+```
+305. Il valore TP<id>|||C del campo MVCODCON non è presente in archivio.
+Messaggio: Il valore originale [TP<id>|||C] non è presente nel registro di 
+federazione relativo al flusso dati [ZS001] ed alla tabella [CONTI]
+```
+
+### Causa raíz (confirmada)
+`MVCODCON` lleva el código externo (`"TP" & ContactId`), que Infinity resuelve a su código interno a través del **registro de federación** (tabla `CONTI`, documentada en `infinity_integrazione_webservices.pdf` pág. 19-20 como `im_regicom`/`im_regisazi001`, columnas `REAPPREG`/`RETABLE`/`REVALORI`=código externo/`REVALINT`=código interno). Ese alias **solo se registra automáticamente** cuando `Add_ZSYS_AZIENDE`/`Add_ZSYS_RAPPORTI` se ejecuta para ese cliente. Los 3 clientes afectados fueron creados en Infinity **antes** de que existiera esta herramienta (o manualmente), por lo que nunca pasaron por ese alta y nunca tuvieron el alias registrado — **no es un bug de la herramienta**, es una deuda de datos heredada de la migración.
+
+Importante: el criterio "ANCODICE bajo = cliente viejo" **no es un filtro útil**, porque literalmente todos los clientes de "Mappature" predatan la herramienta (Infinity existe desde antes). Lo que importa es si ese contacto puntual alguna vez pasó por "Carica nuove aziende e persone" desde que la herramienta existe, no la fecha de creación del cliente en Infinity.
+
+### Workaround validado empíricamente (3/3 casos, con una falla intermedia instructiva)
+Re-ejecutar el alta normal ("Nuove aziende e persone" → `Carica nuove aziende e persone`) para el cliente afectado, usando el **mismo COIVA/COFISCALCODE que Infinity ya tiene** (sacado de "Mappature", no de "Base TP" donde viene vacío para estos clientes). Per la documentación ya conocida (`para pedir a tecnicos de Zucchetti.md`, punto 5), `Add_ZSYS_AZIENDE` converge por VAT/CF (no por código externo), así que el alta se trata como actualización de la empresa existente y registra el alias en el acto.
+
+**Resultado de las pruebas (17:08-17:18, 16/12/2026):**
+- **5862**: convergió correctamente sobre ANCODICE 221 (sin duplicado). Documento de prueba 90001 con `MVCODCON="TP5862"` aceptado por Infinity sin error.
+- **8144**: convergió correctamente sobre ANCODICE 286 (sin duplicado) a la primera.
+- **9121**: **primer intento falló** — se tipeó mal la Partita IVA (quedó "225" en vez de "CA00225"), y al no coincidir exacto con lo que Infinity tenía, **creó una empresa duplicada (ANCODICE 2653, COCOMPANYID 5585)** en vez de converger. Al corregir el VAT exacto y repetir, convergió bien sobre el ANCODICE 225 original (el duplicado 2653 quedó en la base de test, sin impacto porque es ambiente de test).
+
+**Confirmación final:** los 3 documentos originales que habían fallado (10745/5862, 11093/9121, 11530/8144) fueron reenviados (`ZSYS_DOCUMENTI_20261216_171843.xml`) y aceptados por Infinity sin error.
+
+### ⚠️ Riesgo confirmado del workaround (no es solo teórico)
+La convergencia de `Add_ZSYS_AZIENDE` depende de una coincidencia **exacta** de COIVA/COFISCALCODE. Un VAT mal tipeado no produce un error — produce un **duplicado silencioso** (nuevo ANCODICE). Cualquier aplicación de este workaround a futuro, especialmente en producción, debe verificar el VAT exacto contra "Mappature" antes de cargar, y confirmar en "Mappature" después de cada alta que el ANCODICE no cambió.
+
+### Hallazgo adicional (error distinto, mismo test): error 450 "link sull'item ANCONSUP è fallito"
+Al cargar "Mastro contabile" en "Nuove aziende e persone" como número en vez de texto, Excel elimina el cero inicial (`0103020103` → `103020103`, 9 dígitos en vez de 10). Esto hizo fallar `Add_ZSYS_RAPPORTI` con:
+```
+450. Errore in aggiornamento entità. Messaggio: Il link sull'item ANCONSUP è fallito.
+```
+(mientras que `Add_ZSYS_AZIENDE` sí tuvo éxito). Se resolvió formateando la celda como texto y reescribiendo el valor con el cero inicial. **Pendiente de confirmar con Zucchetti** si "ANCONSUP" es efectivamente el vínculo a la cuenta contable derivada de "Mastro contabile" (hipótesis razonable, no confirmada oficialmente).
+
+### Alcance del problema en el archivo completo
+De 311 clientes de "Mappature" vinculados a TravelSpirit (con Contact id), **309 ya tienen COIVA/COFISCALCODE propio** (candidatos viables al workaround) y solo **2 no lo tienen** (Contact id 57984 "ECOCAMINHANTES" y 19230 "WALKS WORLDWIDE/The Natural Travel Collection Ltd B" — requieren conseguir su VAT real antes de poder aplicarles el truco). No se aplicó el workaround a los 309 en bloque: faltan definir valores confiables por cliente para "Mastro contabile"/"Categoria contabile"/"Conto Contabile Ricavo"/"Codice IVA" (ninguno de estos 4 campos existe en Mappature, así que no hay de dónde derivarlos automáticamente por cliente — solo "Codice Pagamento" sí viene confiable en Mappature para 295/309).
+
+### No existe forma de consultar el registro de federación vía SOAP
+Se revisó `infinity_integrazione_webservices.pdf` completo: el único método documentado para leer `im_regicom`/`im_regisazi001` es **acceso directo a la base de datos SQL de Infinity** (`SELECT ... FROM im_regisazi001 WHERE ...`), no una acción expuesta por `InfinitySyncro` (que solo ofrece `connect`/`initXml`/`putXml`/`closeXml`/`doProcess`/`checkDoProcess`/`getXml`/`getXsd`). No tenemos credenciales de base de datos, solo de web service — por lo tanto no podemos identificar por nuestra cuenta qué clientes ya tienen el alias registrado sin reprocesarlos o sin que Zucchetti corra esa consulta por nosotros.
+
+### Propuesta enviada a Zucchetti (16/12/2026, mail a Andrea Gaggelli) — solución de raíz
+En vez de seguir con el workaround cliente por cliente (~300 casos), se le pidió a Zucchetti retomar su propia oferta del 14/12 (mail 14:36): **pasar siempre el código interno de Infinity en `MVCODCON`** (en vez del código externo "TP<id>"). Si se implementa, el problema desaparece de raíz para todos los clientes (viejos y nuevos), porque el código interno ya es conocido y válido sin pasar por el registro de federación. Se le pidió además el formato exacto esperado (con ceros a la izquierda) y tiempos de implementación. **Pendiente de respuesta.**
+
+### Estado
+🟢 Workaround confirmado y funcionando (3/3 clientes del caso original, documentos reenviados y aceptados). 🟡 Pendiente respuesta de Zucchetti sobre la solución de raíz (codigo interno siempre). 🟡 Pendiente decidir qué hacer con los 309 candidatos restantes (bloqueado por falta de valores confiables de Mastro/Categoria/Conto Ricavo por cliente) y los 2 sin VAT. 🟡 Pendiente limpiar o informar a Zucchetti sobre el duplicado de test ANCODICE 2653 (sin impacto real, ambiente de test).
