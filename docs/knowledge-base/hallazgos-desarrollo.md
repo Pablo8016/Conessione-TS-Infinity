@@ -223,3 +223,17 @@ Caso límite señalado por el usuario con una captura del MsgBox "Analisi comple
 2. Agregar manualmente en "Nuove aziende e persone" los encabezados de columna 8 (renombrar de "Localita'" a algo como "Direccion") y columna 19 (nuevo encabezado "CAP").
 
 **Estado:** 🟡 código actualizado y sincronizado en el Project de Claude y en GitHub (este commit) y en la carpeta local OneDrive "00 - Doc tecnica"; **no probado todavía** contra el workbook real — pendiente de que el usuario actualice la Power Query y los encabezados de "Nuove aziende e persone" antes del próximo test. **PENDENTE explícito:** OFPROV para clientes IT queda sin enviar hasta que exista un dato de provincia estructurado (fase futura).
+
+## 26. Documentos creados directamente en estado "Confermato" en vez de "Provvisorio" — REGLA DE NEGOCIO pedida por administración (16/12/2026, noche)
+
+**Tipo:** Regla de negocio (pedido explícito y directo del equipo de administración, no un hallazgo técnico ni un bug).
+
+**Contexto:** el usuario compartió una captura de un "Documento interno di vendita" en Infinity (prefattura 74Ter, causale PREF7) mostrando el campo "Stato" en "Provvisorio", con el desplegable visible mostrando las dos opciones posibles ("Confermato"/"Provvisorio"). Preguntó si es posible que los documentos se creen directamente en estado "Confermato".
+
+**Campo técnico involucrado:** `MVFLPROV` (atributo de `Add_ZSYS_DOCUMENTI`/`Update_ZSYS_DOCUMENTI`, ver `ZSYS_DOCUMENTI.xsd`/`ZSYS_DOCUMENTI_TRACCIATO.txt`): `S` = Provvisorio, `N` = Confermato.
+
+**Antecedente histórico (no bloqueante, documentado en `para pedir a administracion.md`, punto 4 — CHIUSO):** el 13/11/2026 ya se había probado `MVFLPROV="N"` como hipótesis para resolver un problema de reconciliación de `ZSYS_INCASSI` (partidas abiertas) — ese test demostró que el campo NO tenía relación con ese problema puntual (el error persistió idéntico), y por eso se había dejado fijo en `"S"` como comportamiento normal. Ese hallazgo histórico sigue siendo válido (MVFLPROV no resuelve el tema de incassi, que de todas formas ya no gestiona este tool — ver punto 4), pero es independiente de esta nueva decisión: ahora administración pide explícitamente que el estado por defecto de los documentos sea "Confermato", como regla de negocio propia, no como intento de arreglar aquel problema.
+
+**Cambio de código aplicado (`Module1.bas`):** la constante `CFG_FLPROV_TEST` pasa de `"S"` a `"N"`. Es el único cambio necesario — `XmlAddDocumento` ya escribe `MVFLPROV` a partir de esta constante para todo documento `Add_`/`Update_`, tanto desde "Base Nuovi" como desde "Base Modifiche".
+
+**Estado:** 🟢 implementado y sincronizado en el Project de Claude, en GitHub (este commit) y en la carpeta local OneDrive "00 - Doc tecnica". **No probado todavía contra Infinity real** — pendiente de un test del usuario para confirmar que el documento se crea con estado "Confermato" visible en la UI, como en la captura.

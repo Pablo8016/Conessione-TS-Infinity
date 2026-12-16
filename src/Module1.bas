@@ -299,6 +299,10 @@ Option Explicit
 '     "00000" (si ignora il contenuto della colonna "CAP"); OFPROV =
 '     SEMPRE "EE".
 ' Vedi la nota completa e le costanti in testa a Modulo3_NuoveAziende.bas.
+'
+' 16/12/2026 (sera) - REGOLA DI BUSINESS (amministrazione): i documenti
+' ora si creano direttamente in stato "Confermato" invece di
+' "Provvisorio" - vedi CFG_FLPROV_TEST sotto per il dettaglio completo.
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -404,7 +408,19 @@ Private Const CFG_MVTIPDOC As String = "PREF7"
 Private Const CFG_MVTIPSOG As String = "CLI"
 Private Const CFG_MVTIPCON As String = "C"
 Private Const CFG_MVCODICE As String = "SERVIZI 74TER"   ' Codice articolo/servizio fisso
-Private Const CFG_FLPROV_TEST As String = "S"            ' "S"=Provvisorio (prefattura); gli incassi non si generano da qui
+' 16/12/2026 (sera) - REGOLA DI BUSINESS richiesta esplicitamente
+' dall'equipe di amministrazione: i documenti devono essere creati
+' direttamente in stato "Confermato" (MVFLPROV="N"), non piu'
+' "Provvisorio" (MVFLPROV="S", il default precedente). Vedi
+' ZSYS_DOCUMENTI.xsd/tracciato: S=PROVVISORIO, N=CONFERMATO. Nota
+' storica: il 13/11/2026 si era gia' provato MVFLPROV="N" per tentare di
+' risolvere un problema di riconciliazione incassi (vedi "para pedir a
+' administracion.md", punto 4 - CHIUSO) e non risolveva quel problema
+' puntuale, motivo per cui si era lasciato "S" - questo non cambia che
+' ora, su richiesta esplicita e diretta di amministrazione, lo stato
+' desiderato per i documenti generati da questo strumento sia
+' "Confermato" come comportamento normale (non come test).
+Private Const CFG_FLPROV_TEST As String = "N"            ' "N"=Confermato (regola di business di amministrazione, 16/12/2026); "S"=Provvisorio era il valore precedente
 
 ' Lunghezza massima consentita dallo XSD per MVDESART (tipo "ZCPchar40").
 Private Const MAX_LEN_MVDESART As Long = 40
