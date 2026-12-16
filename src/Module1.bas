@@ -250,6 +250,36 @@ Option Explicit
 ' il TIPO e' coerente; il prefisso nazione del VAT puo' ancora differire
 ' tra Originale/Modificata (dato legittimamente diverso, non un bug di
 ' formato) ma non appare piu' come "numero contro testo".
+'
+' 16/12/2026: "Base TP" passa da 9 a 11 colonne dati - si aggiungono
+' "Contact country" (posizione 7) e "Sales type" (posizione 9), gia'
+' risolte a monte dalla query Power Query dell'utente (logica
+' sub_contact_id/customer_id di TravelSpirit: venta per agenzia -> dati
+' dell'agenzia; venta diretta -> dati del passeggero - risolta FUORI da
+' questo modulo, qui si riceve solo il risultato finale). N_DATA_COLS
+' passa da 9 a 11 (tutti gli offset fissi derivati si ricalcolano da
+' soli). La classificazione Azienda/Persona NON dipende piu' dal Contact
+' VAT number vuoto/valorizzato: dipende ESCLUSIVAMENTE dalla nuova
+' colonna "Sales type" ("agencia" -> Azienda, "directa" -> Persona) - vedi
+' AggiornaNuoveAziende (con un fallback sulla vecchia regola del VAT solo
+' se "Sales type" manca o non e' riconosciuto, segnalato in "Stato").
+' L'indice della colonna "Contact VAT number" nel confronto/copia di
+' Analizza si sposta da i=7 a i=8 (nuovo ordine: 1 Document id, 2 Document
+' date, 3 Document currency, 4 Total, 5 Contact id, 6 Contact name,
+' 7 Contact country, 8 Contact VAT number, 9 Sales type, 10 Trip name,
+' 11 Booking Nr.). "Contact country"/"Sales type" non esistono lato
+' Infinity, quindi il confronto di Analizza li salta quando ricostruisce
+' "Base Consolidata" da Infinity (altrimenti ogni riga risulterebbe
+' sempre "modificata" per quei 2 campi). "Contact country" si raccoglie
+' anche per le righe nuove e si scrive in "Nuove aziende e persone"
+' (colonna 18, nuova) per uso futuro.
+'
+' PENDENTE (16/12/2026): quando "Contact country" = "IT" serve un
+' trattamento particolare, ancora da definire con l'utente - probabilmente
+' legato a un futuro campo "Indirizzo/Dirección" non ancora disponibile.
+' Non implementato: per ora "Contact country" si raccoglie e si salva ma
+' non altera nessuna logica esistente (OFNATION in Modulo3_NuoveAziende.bas
+' resta derivato dal prefisso del VAT, non da questa colonna).
 ' =====================================================================
 
 Private Const KEY_HEADER_1 As String = "Document id"
@@ -257,15 +287,26 @@ Private Const KEY_HEADER_2 As String = "Contact id"
 Private Const KEY_HEADER_CLIENTE As String = "Contact id"
 Private Const HEADER_CONTACT_VAT As String = "Contact VAT number"
 
+' 16/12/2026: nuove colonne di Base TP. HEADER_CONTACT_COUNTRY ancora non
+' usata per nessuna logica (solo raccolta/salvataggio) - vedi PENDENTE in
+' testa al modulo. HEADER_SALES_TYPE sostituisce il VAT vuoto/valorizzato
+' come criterio di classificazione Azienda/Persona (vedi AggiornaNuoveAziende).
+Private Const HEADER_CONTACT_COUNTRY As String = "Contact country"
+Private Const HEADER_SALES_TYPE As String = "Sales type"
+Private Const SALES_TYPE_AGENCIA As String = "agencia"
+Private Const SALES_TYPE_DIRECTA As String = "directa"
+
 ' Prefisso del codice esterno TravelSpirit -> Infinity, usato per
 ' COCOMPANYID_K/ANCODICE_K/ANCOMPANYID in Modulo3_NuoveAziende.bas e, dal
 ' 14/12/2026, anche per MVCODCON nei documenti (vedi nota in testa al
 ' modulo e XmlAddDocumento) - tenere allineato ai due moduli se cambia.
 Private Const PREFISSO_CODICE_ESTERNO As String = "TP"
 
-' Classificazione Azienda/Persona: "Contact VAT number" vuoto -> Persona,
-' valorizzato -> Azienda (tabella comune ba_contact lato Infinity,
-' distinta dal campo COFORGIU).
+' Classificazione Azienda/Persona (AGGIORNATA 16/12/2026): si basa sulla
+' colonna "Sales type" di Base TP ("agencia" -> Azienda, "directa" ->
+' Persona), NON PIU' sul Contact VAT number vuoto/valorizzato (regola
+' sostituita su richiesta esplicita dell'utente - vedi AggiornaNuoveAziende).
+' Tabella comune ba_contact lato Infinity, distinta dal campo COFORGIU.
 Private Const HEADER_TIPO_ANAGRAFICA As String = "Tipo"
 Private Const TIPO_AZIENDA As String = "Azienda"
 Private Const TIPO_PERSONA As String = "Persona"
@@ -284,7 +325,13 @@ Private Const CATEGORIA_CONTABILE_DEFAULT_NA As String = "DV"        ' "Pratiche
 
 ' Colonne dati di Base TP (fisse): deve corrispondere al numero di
 ' colonne esposte dalla query Power Query di "Base TP".
-Private Const N_DATA_COLS As Long = 9
+' 16/12/2026: 9 -> 11 colonne - aggiunte "Contact country" (posizione 7)
+' e "Sales type" (posizione 9), gia' risolte dalla query Power Query
+' dell'utente (venta agenzia/diretta). Nuovo ordine: 1 Document id,
+' 2 Document date, 3 Document currency, 4 Total (excl. VAT), 5 Contact
+' id, 6 Contact name, 7 Contact country, 8 Contact VAT number,
+' 9 Sales type, 10 Trip name, 11 Booking Nr.
+Private Const N_DATA_COLS As Long = 11
 
 ' Colore di sfondo per la banda alternata in "Base Modifiche" (ogni
 ' blocco di 2 righe Originale+Modificata di uno stesso documento), vedi
@@ -578,12 +625,21 @@ Sub Analizza()
                     ElseIf i = 6 Then   ' "Contact name": confronto insensibile all'ordine Nome/Cognome, vedi nota 15/12/2026 (8d)
                         valCo = NormalizzaNomeConfronto(CStr(arrCo(rCo, i + 1)))
                         valTP = NormalizzaNomeConfronto(CStr(arrTP(r, i)))
-                    ElseIf i = 7 Then   ' "Contact VAT number": confronto senza prefisso di nazione, vedi nota 15/12/2026 (8d)
+                    ElseIf i = 8 Then   ' "Contact VAT number" (indice spostato 7->8 il 16/12/2026, vedi nota in testa al modulo): confronto senza prefisso di nazione, vedi nota 15/12/2026 (8d)
                         valCo = LCase$(NormalizzaPartitaIva(CStr(arrCo(rCo, i + 1))))
                         valTP = LCase$(NormalizzaPartitaIva(CStr(arrTP(r, i))))
                     ElseIf i = 4 Then   ' "Total (excl. VAT)": confronto numerico, vedi nota 15/12/2026 (8e)
                         valCo = ImportoXml(NumeroSicuro(arrCo(rCo, i + 1)))
                         valTP = ImportoXml(NumeroSicuro(arrTP(r, i)))
+                    ElseIf i = 7 Or i = 9 Then
+                        ' "Contact country" (7) / "Sales type" (9) - NUOVE il
+                        ' 16/12/2026: "Base Consolidata" (ricostruita da
+                        ' Infinity) non porta questi due dati (non esistono
+                        ' lato Infinity, solo lato TravelSpirit), quindi si
+                        ' salta il confronto per non segnalare ogni riga come
+                        ' "modificata" per un campo che il lato Infinity non
+                        ' puo' mai avere valorizzato.
+                        valCo = "": valTP = ""
                     Else
                         valCo = Trim$(CStr(arrCo(rCo, i + 1)))
                         valTP = Trim$(CStr(arrTP(r, i)))
@@ -612,7 +668,7 @@ Sub Analizza()
                     arrOutNuovi(r, i + OFFSET_NUOVI) = DataVisualizzata(arrTP(idxNuovi(r), i))
                 ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
                     arrOutNuovi(r, i + OFFSET_NUOVI) = NumeroSicuro(arrTP(idxNuovi(r), i))
-                ElseIf i = 7 Then   ' "Contact VAT number": sempre Testo, vedi nota 15/12/2026 (14)
+                ElseIf i = 8 Then   ' "Contact VAT number" (indice 7->8 il 16/12/2026): sempre Testo, vedi nota 15/12/2026 (14)
                     arrOutNuovi(r, i + OFFSET_NUOVI) = Trim$(CStr(arrTP(idxNuovi(r), i)))
                 Else
                     arrOutNuovi(r, i + OFFSET_NUOVI) = arrTP(idxNuovi(r), i)
@@ -648,7 +704,7 @@ Sub Analizza()
                 ElseIf i = 4 Then   ' "Total (excl. VAT)": vero Numero, vedi nota 15/12/2026 (14)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = NumeroSicuro(arrCo(idxModCo(r), i + 1))
                     arrOutMod(r * 2, i + OFFSET_MODIFICHE) = NumeroSicuro(arrTP(idxModTP(r), i))
-                ElseIf i = 7 Then   ' "Contact VAT number": sempre Testo, vedi nota 15/12/2026 (14)
+                ElseIf i = 8 Then   ' "Contact VAT number" (indice 7->8 il 16/12/2026): sempre Testo, vedi nota 15/12/2026 (14)
                     arrOutMod(r * 2 - 1, i + OFFSET_MODIFICHE) = Trim$(CStr(arrCo(idxModCo(r), i + 1)))
                     arrOutMod(r * 2, i + OFFSET_MODIFICHE) = Trim$(CStr(arrTP(idxModTP(r), i)))
                 Else
@@ -873,9 +929,12 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
     End If
 
     Dim colContactId As Long, colContactName As Long, colVat As Long
+    Dim colCountry As Long, colSalesType As Long
     colContactId = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
     colContactName = TrovaCol(Foglio4, "Contact name")
     colVat = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
+    colCountry = TrovaCol(Foglio4, HEADER_CONTACT_COUNTRY)
+    colSalesType = TrovaCol(Foglio4, HEADER_SALES_TYPE)
     If colContactId = 0 Then
         AggiornaNuoveAziende = 0
         Exit Function
@@ -909,10 +968,12 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
             chiave = LCase$(contactId)
             If Not giaMappata And Not dizPendenti.Exists(chiave) Then
                 dizPendenti.Add chiave, True
-                Dim nomeAz As String, vatAz As String
+                Dim nomeAz As String, vatAz As String, paeseAz As String, salesTypeAz As String
                 If colContactName > 0 Then nomeAz = Trim$(CStr(arrTP(r, colContactName))) Else nomeAz = ""
                 vatAz = vat
-                nuovi.Add Array(contactId, nomeAz, vatAz)
+                If colCountry > 0 Then paeseAz = Trim$(CStr(arrTP(r, colCountry))) Else paeseAz = ""
+                If colSalesType > 0 Then salesTypeAz = LCase$(Trim$(CStr(arrTP(r, colSalesType)))) Else salesTypeAz = ""
+                nuovi.Add Array(contactId, nomeAz, vatAz, paeseAz, salesTypeAz)
             End If
         End If
     Next r
@@ -935,22 +996,51 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
     '   8 Localita' | 9 Tipo rapporto | 10 Mastro contabile |
     '   11 Categoria contabile | 12 Codice IVA | 13 Conto Contabile Ricavo |
     '   14 Codice Pagamento | 15 Cognome (solo Persona) |
-    '   16 Nome (solo Persona) | 17 Stato
+    '   16 Nome (solo Persona) | 17 Stato |
+    '   18 Contact country (NUOVA 16/12/2026 - raccolta per uso futuro,
+    '      PENDENTE la logica speciale quando vale "IT", vedi nota in
+    '      testa al modulo; non altera nessuna logica esistente)
+    '
+    ' 16/12/2026: classificazione Azienda/Persona ora basata su "Sales
+    ' type" ("agencia" -> Azienda, "directa" -> Persona), non piu' sul VAT
+    ' vuoto/valorizzato (vedi nota in testa al modulo). Se la colonna
+    ' "Sales type" non esiste in Base TP (colSalesType = 0, workbook non
+    ' ancora aggiornato) o il valore non e' "agencia"/"directa", si ricade
+    ' sulla vecchia regola del VAT come rete di sicurezza, e si segnala in
+    ' "Stato" che va rivista a mano.
     For Each itm In nuovi
         Dim contactIdN As String, nomeN As String, vatN As String, tipoN As String, formaN As String
+        Dim paeseN As String, salesTypeN As String, statoN As String
         Dim nomePersona As String, cognomePersona As String
         contactIdN = itm(0)
         nomeN = itm(1)
         vatN = itm(2)
+        paeseN = itm(3)
+        salesTypeN = itm(4)
+        statoN = ""
 
-        If Len(Trim$(vatN)) = 0 Then
+        If salesTypeN = SALES_TYPE_AGENCIA Then
+            tipoN = TIPO_AZIENDA
+            formaN = FORMA_GIURIDICA_DEFAULT
+            nomePersona = "": cognomePersona = ""
+        ElseIf salesTypeN = SALES_TYPE_DIRECTA Then
             tipoN = TIPO_PERSONA
             formaN = FORMA_GIURIDICA_DEFAULT_PERSONA
             DividiNomeCognome nomeN, nomePersona, cognomePersona
         Else
-            tipoN = TIPO_AZIENDA
-            formaN = FORMA_GIURIDICA_DEFAULT
-            nomePersona = "": cognomePersona = ""
+            ' Rete di sicurezza: "Sales type" mancante/non riconosciuto -
+            ' ricade sulla vecchia regola (VAT vuoto -> Persona) e segnala
+            ' in "Stato" che va confermata a mano prima di "Caricare".
+            If Len(Trim$(vatN)) = 0 Then
+                tipoN = TIPO_PERSONA
+                formaN = FORMA_GIURIDICA_DEFAULT_PERSONA
+                DividiNomeCognome nomeN, nomePersona, cognomePersona
+            Else
+                tipoN = TIPO_AZIENDA
+                formaN = FORMA_GIURIDICA_DEFAULT
+                nomePersona = "": cognomePersona = ""
+            End If
+            statoN = "ATTENZIONE: 'Sales type' mancante o non riconosciuto (""" & salesTypeN & """) - Tipo dedotto dal VAT, verificare a mano."
         End If
 
         wsNuove.Cells(rigaScrittura, 6).NumberFormat = "@"
@@ -974,7 +1064,8 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         wsNuove.Cells(rigaScrittura, 14).Value = CODICE_PAGAMENTO_DEFAULT_MAPPATURA
         wsNuove.Cells(rigaScrittura, 15).Value = cognomePersona
         wsNuove.Cells(rigaScrittura, 16).Value = nomePersona
-        wsNuove.Cells(rigaScrittura, 17).Value = ""
+        wsNuove.Cells(rigaScrittura, 17).Value = statoN
+        wsNuove.Cells(rigaScrittura, 18).Value = paeseN
         rigaScrittura = rigaScrittura + 1
     Next itm
 
@@ -1253,7 +1344,8 @@ Private Sub ScriviIntestazioneConsolidata()
 
     Dim headerTP As Variant
     headerTP = Array("Document id", "Document date", "Document currency", "Total (excl. VAT)", _
-                      "Contact id", "Contact name", "Contact VAT number", "Trip name", "Booking Nr. (order_number)")
+                      "Contact id", "Contact name", "Contact country", "Contact VAT number", "Sales type", _
+                      "Trip name", "Booking Nr. (order_number)")
     Dim i As Long
     For i = 0 To UBound(headerTP)
         Foglio5.Cells(1, i + 1 + OFFSET_CONSOLIDATA).Value = headerTP(i)
@@ -1402,11 +1494,19 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
         rigaArr(5) = arrDoc(rIn, COLDOC_MVPREZZO)
         rigaArr(6) = contactIdChiave
         rigaArr(7) = contactName
-        rigaArr(8) = contactVat
+        ' 16/12/2026: "Contact country" (8) e "Sales type" (10) non
+        ' esistono lato Infinity - restano vuoti quando si ricostruisce
+        ' "Base Consolidata" dai documenti gia' presenti in Infinity
+        ' (vedi anche il confronto in Analizza, che salta questi 2 campi
+        ' per lo stesso motivo). PENDENTE: da rivedere se in futuro si
+        ' decide di derivare "Sales type" da qualche altro dato Infinity.
+        rigaArr(8) = ""
+        rigaArr(9) = contactVat
+        rigaArr(10) = ""
         Dim tripName As String, bookingNr As String
         SpezzaDesart CStr(arrDoc(rIn, COLDOC_MVDESART)), tripName, bookingNr
-        rigaArr(9) = tripName
-        rigaArr(10) = bookingNr
+        rigaArr(11) = tripName
+        rigaArr(12) = bookingNr
         rigaArr(COL_CODICE_IVA_CONSOLIDATA) = arrDoc(rIn, COLDOC_MVCODIVA)
 
         ' Colonne 12-36: TUTTI i 25 campi grezzi ricevuti da Infinity per
@@ -1728,11 +1828,10 @@ End Function
 ' che fosse un separatore delle migliaia in stile europeo, es.
 ' "1.234,56") e poi convertiva la "," in ".". Questo rompeva qualunque
 ' importo che arrivasse gia' con il punto come separatore DECIMALE (es.
-' "365.75", formato con cui TravelSpirit esporta i dati in "Base TP"):
-' il punto veniva eliminato e "365.75" diventava "36575" (importo
-' moltiplicato per 100) - bug confermato in test il 14/12/2026
-' (MVPREZZO="36575.00" invece di "365.75" per il documento del cliente
-' TP99104).
+' "365.75", come arriva da "Base TP"/TravelSpirit): il punto veniva
+' eliminato e "365.75" diventava "36575" (importo moltiplicato per 100) -
+' bug confermato in test il 14/12/2026 (MVPREZZO="36575.00" invece di
+' "365.75" per il documento del cliente TP99104).
 '
 ' Corretta per riconoscere da sola il formato, guardando quali separatori
 ' compaiono nella stringa:

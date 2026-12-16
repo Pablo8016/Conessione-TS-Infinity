@@ -159,3 +159,36 @@ Caso límite señalado por el usuario con una captura del MsgBox "Analisi comple
 **Commits de esta sesión (15/12/2026):** `6b85d7b` (checklist hojas técnicas), `97eee3c` (mensaje CaricaNuoveAziende), `a278592` (quitar Activate a Log), `37ccccd` (fix 13), `0d67d33` (fix 14 + back-fill comentario 13), `befca65` (fix 15).
 
 **Pendiente para la próxima sesión:** el usuario mencionó "un detalle más, pero es analítico" sin dar aún el detalle — a preguntar al inicio de la próxima charla.
+
+## 24. Test con dataset real de "Base TP" + rediseño de columnas: "Contact country"/"Sales type" sustituyen la regla de clasificación por VAT (16/12/2026)
+
+**Test realizado:** se cargó en "Base TP" (workbook TEST, vía inspección read-only con openpyxl — nunca se escribió el Excel) el dataset de 3 filas pedido por el usuario (Nina Kaiser/68829, Natasha Meissner/67750, Mary Reid/66898) y se corrió `Analizza` manualmente desde Excel.
+
+**Hallazgos del test (no bugs, comportamiento documentado confirmado por inspección de "Mappature"):**
+- El VAT de Nina Kaiser (`ATU30871900`) coincide exactamente con una mappatura ya existente de **Leonardo** (azienda `ALT`, fila 1451 de "Mappature") — `TrovaMappatura` prioriza VAT sobre Contact id, así que esta fila se resolvió como "ya mapeada" en vez de proponerse como nueva.
+- El VAT de Mary Reid (`BG201582153`) coincide, tras `NormalizzaPartitaIva`, con **THE NATURAL ADVENTURE COMPANY EOOD** (COIVA almacenado sin prefijo `BG`, fila 2373).
+- El VAT de Natasha Meissner (`CA105741698R`) NO coincide con nada (termina en letra, así que `NormalizzaPartitaIva` no le quita el prefijo) — fue la única de las 3 que apareció en "Nuove aziende e persone", clasificada "Azienda" únicamente porque su VAT no estaba vacío (regla vieja).
+- Esto explicó también por qué "Base Nuovi" mostraba Codice IVA en blanco para 2 de las 3 filas (tomado del Codice IVA, vacío, de la mappatura colisionada) y "74" (default) para la tercera (sin mappatura encontrada).
+
+**Decisión del usuario (reemplaza la regla de clasificación por VAT vacío/valorizado):** "Base TP" pasa de 9 a 11 columnas, nuevo orden: `Document id | Document date | Document currency | Total (excl. VAT) | Contact id | Contact name | Contact country | Contact VAT number | Sales type | Trip name | Booking Nr.`. La resolución de si una venta es "agencia" (usa `subContactId`) o "directa" (usa `customerId`) ya la hace una Power Query que el usuario preparó — Module1.bas solo recibe el resultado final en estas 2 columnas nuevas, no reimplementa esa lógica.
+
+- `"Sales type"` (valores exactamente `"agencia"`/`"directa"`) **reemplaza por completo** la regla del VAT vacío/valorizado para decidir Azienda vs. Persona en `AggiornaNuoveAziende`: `"agencia"` → Azienda, `"directa"` → Persona. Si la columna falta o trae un valor no reconocido, hay un fallback a la regla vieja del VAT, marcado explícitamente en la columna "Stato" para revisión manual (para no romper el flujo si el workbook aún no tiene la columna).
+- `"Contact country"` siempre código ISO de 2 letras. Se recolecta y se escribe en una nueva columna 18 de "Nuove aziende e persone", pero **no altera ninguna lógica todavía**.
+- **PENDIENTE explícito (pedido por el usuario):** cuando `"Contact country" = "IT"` hace falta un tratamiento particular, probablemente ligado a un futuro campo "Indirizzo/Dirección" todavía no disponible — sin definir, documentado como punto pendiente en la cabecera de `Module1.bas` y en `Modulo3_NuoveAziende.bas`.
+
+**Cambios de código aplicados (`Module1.bas`):**
+- `N_DATA_COLS`: 9 → 11.
+- Nuevas constantes `HEADER_CONTACT_COUNTRY`, `HEADER_SALES_TYPE`, `SALES_TYPE_AGENCIA`, `SALES_TYPE_DIRECTA`.
+- Los 3 sitios que trataban el índice 7 ("Contact VAT number") en `Analizza` (comparación, escritura en "Base Nuovi", escritura en "Base Modifiche") pasan a índice 8.
+- El confronto de `Analizza` salta explícitamente las columnas 7 ("Contact country") y 9 ("Sales type") al comparar contra "Base Consolidata": esos 2 datos no existen del lado Infinity, así que compararlos produciría un falso "modificado" permanente en cada fila.
+- `ScriviIntestazioneConsolidata`/`RicostruisciBaseConsolidataDaInfinity`: el header de "Base Consolidata" ahora tiene 11 columnas; las posiciones de "Contact country"/"Sales type" quedan vacías al reconstruir desde Infinity (documentado como pendiente: no hay forma de derivarlas desde datos de Infinity por ahora).
+- `AggiornaNuoveAziende`: lee "Contact country"/"Sales type" de "Base TP" (vía `TrovaCol`, con fallback a cadena vacía si la columna no existe todavía); clasifica por "Sales type" con fallback documentado a la regla vieja; escribe el país en la columna 18 nueva de "Nuove aziende e persone".
+
+**Cambios de código aplicados (`Modulo3_NuoveAziende.bas`, solo documentación/constantes, sin cambio funcional):** corregido el comentario de cabecera que describía la regla vieja de clasificación (ahora explica que "Tipo" llega ya decidido desde Module1.bas); documentada la nueva columna 18 "Contact country" y agregada su constante `COL_CONTACT_COUNTRY`, sin usarla todavía en ninguna lógica (XmlAddAzienda/XmlAddPersona siguen derivando `OFNATION` del prefijo de Partita IVA/Codice fiscale).
+
+**Qué falta hacer en el Excel real (no implementado desde aquí, por restricción del usuario de no tocar el workbook en vivo):**
+1. Que la Power Query de "Base TP" produzca las 11 columnas en el orden exacto de arriba.
+2. Agregar manualmente en "Nuove aziende e persone" el encabezado de la columna 18 "Contact country".
+3. Revisar/realinear manualmente el ancho de columnas fijas de "Base Nuovi"/"Base Modifiche"/"Base Consolidata" (pasan de 9+1=10 a 11+1=12 columnas de datos+Codice IVA).
+
+**Estado:** 🟡 código actualizado y sincronizado en GitHub (este commit) y en el Project de Claude; **no probado todavía** contra el workbook real con las 11 columnas — el usuario debe actualizar primero la Power Query y recompilar el VBA en Excel antes del próximo test.

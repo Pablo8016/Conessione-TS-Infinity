@@ -10,11 +10,25 @@ Option Explicit
 '
 ' Aziende e Persone condividono la stessa tabella/chiave primaria
 ' (COCOMPANYID_K) lato Infinity: il campo COFORGIU (forma giuridica) le
-' distingue. Regola di classificazione: "Contact VAT number" vuoto ->
-' Persona (ZSYS_PERSONE); valorizzato -> Azienda (ZSYS_AZIENDE). Il
-' modulo si dirama per "Tipo" quando costruisce le chiamate anagrafiche:
-' righe "Azienda" -> Add_ZSYS_AZIENDE, righe "Persona" -> Add_ZSYS_PERSONE.
-' ZSYS_RAPPORTI (il "rapporto cliente") resta UNICO per entrambi i tipi.
+' distingue. Regola di classificazione (AGGIORNATA 16/12/2026): la
+' colonna "Tipo" di questo foglio arriva gia' decisa da Module1.bas/
+' AggiornaNuoveAziende, in base alla colonna "Sales type" di Base TP
+' ("agencia" -> Azienda/ZSYS_AZIENDE, "directa" -> Persona/ZSYS_PERSONE),
+' NON PIU' in base a "Contact VAT number" vuoto/valorizzato come prima -
+' questo modulo si limita a leggere "Tipo" cosi' com'e', non la calcola.
+' Il modulo si dirama per "Tipo" quando costruisce le chiamate
+' anagrafiche: righe "Azienda" -> Add_ZSYS_AZIENDE, righe "Persona" ->
+' Add_ZSYS_PERSONE. ZSYS_RAPPORTI (il "rapporto cliente") resta UNICO per
+' entrambi i tipi.
+'
+' 16/12/2026: "Nuove aziende e persone" ha una nuova colonna 18 "Contact
+' country" (vedi COL_CONTACT_COUNTRY sotto), popolata da Module1.bas con
+' il codice ISO a 2 lettere ricevuto da Base TP. Questo modulo non la usa
+' ancora per nessuna logica (non entra in XmlAddAzienda/XmlAddPersona,
+' che continuano a derivare OFNATION dal prefisso di Partita
+' IVA/Codice fiscale, vedi EstraiNazioneDaCodice) - PENDENTE: definire
+' con l'utente il trattamento quando "Contact country" = "IT" (vedi nota
+' in testa a Module1.bas).
 '
 ' Chiave di abbinamento TravelSpirit <-> Infinity: il "Contact id" di
 ' TravelSpirit viene scritto in COTITLEADD (solo Aziende) e, per
@@ -169,6 +183,9 @@ Private Const PREFISSO_NOTA As String = "TravelSpirit: "
 '   O = Cognome (COSURNAME) - solo Persona, OBBLIGATORIO se Tipo=Persona
 '   P = Nome (CONAME) - solo Persona, OBBLIGATORIO se Tipo=Persona
 '   Q = Stato (esito ultimo tentativo di caricamento)
+'   R = Contact country (NUOVA 16/12/2026, codice ISO 2 lettere) - solo
+'       raccolta/visualizzazione, non ancora usata da nessuna chiamata
+'       SOAP di questo modulo (vedi nota in testa al modulo, PENDENTE)
 Private Const COL_CARICARE As Long = 1
 Private Const COL_CONTACT_ID As Long = 2
 Private Const COL_CONTACT_NAME As Long = 3
@@ -186,6 +203,7 @@ Private Const COL_CODICE_PAGAMENTO As Long = 14
 Private Const COL_COGNOME As Long = 15
 Private Const COL_NOME As Long = 16
 Private Const COL_STATO As Long = 17
+Private Const COL_CONTACT_COUNTRY As Long = 18   ' NUOVA 16/12/2026, vedi nota in testa al modulo
 
 ' =======================================================================
 ' MACRO: crea in Infinity le aziende/persone marcate "Caricare" in
