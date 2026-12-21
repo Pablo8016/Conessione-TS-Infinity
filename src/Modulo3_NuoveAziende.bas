@@ -598,6 +598,10 @@ End Function
 ' Alpha-3 con MappaNazioneIso3 prima di scriverlo in OFNATION (vedi nota
 ' "CORRETTO 14/12/2026" in testa al modulo).
 ' ---------------------------------------------------------------------
+' 21/12/2026: aggiunto caso speciale Austria - vedi commento dentro la
+' funzione. Stessa logica/stesso bug presenti anche in
+' NormalizzaPartitaIva (Module1.bas): tenere allineate le due funzioni
+' se il formato cambia.
 Private Function EstraiNazioneDaCodice(ByRef codice As String) As String
     EstraiNazioneDaCodice = ""
     If Len(codice) < 3 Then Exit Function
@@ -609,6 +613,22 @@ Private Function EstraiNazioneDaCodice(ByRef codice As String) As String
     If resto Like String$(Len(resto), "#") Then
         EstraiNazioneDaCodice = prefisso
         codice = resto
+        Exit Function
+    End If
+    ' Caso speciale Austria: partita IVA formato "ATU" + 8 cifre - la "U"
+    ' e' fissa (fa parte del formato nazionale, non un prefisso a parte),
+    ' quindi "resto" sopra non risultava mai tutto numerico e la funzione
+    ' falliva in silenzio, lasciando l'intero codice "ATU########"
+    ' invariato in COIVA al momento di creare l'azienda/persona in
+    ' Infinity - BUG CONFERMATO in test reale 21/12/2026 (vedi Module1.bas
+    ' / NormalizzaPartitaIva e hallazgo #35 in hallazgos-desarrollo.md).
+    If prefisso = "AT" And Len(resto) > 1 And UCase$(Left$(resto, 1)) = "U" Then
+        Dim restoAT As String
+        restoAT = Mid$(resto, 2)
+        If Len(restoAT) > 0 And restoAT Like String$(Len(restoAT), "#") Then
+            EstraiNazioneDaCodice = prefisso
+            codice = restoAT
+        End If
     End If
 End Function
 

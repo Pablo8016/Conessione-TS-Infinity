@@ -514,3 +514,36 @@ Las filas con `MVCLADOC <> "DI"` (facturas ya convertidas) quedan completamente 
 
 ### Estado
 🟢 Confirmado con test real (no es hipótesis). 🟢 Código corregido, revertido a `MVNUMDOC` con filtro `MVCLADOC="DI"`. 🟡 Pendiente: sincronizar a GitHub/OneDrive y re-test end-to-end junto con los hallazgos #31/#32/#33 (mismo módulo, mismo test de hoy — documento 2112001/ASI Reisen, que además expuso el hallazgo #35 sin relación, bug de colisión de IVA en `TrovaMappatura`).
+
+## 35. BUG CRÍTICO: colisión de cliente en `TrovaMappatura` — partita IVA austriaca mal normalizada, y dato dudoso en Infinity (21/12/2026)
+
+**Tipo:** Hallazgo expuesto por el test integral real de hoy (no relacionado con los hallazgos #31-#34, mismo test). **Severidad alta** — un documento terminó cargado bajo un cliente equivocado en Infinity.
+
+### Contexto
+El test integral de hoy (prefattura `Document id = "2112001"`, cliente real ASI Reisen Alpinschule Innsbruck GmbH, Contact id 8144) se cargó en Infinity bajo el cliente **"Leonardo"** (Contact id 60835, ANCODICE 2645) en vez de ASI Reisen (ANCODICE 286) — confirmado tanto por el XML enviado (`MVCODCON="000000000002645"`) como visualmente en Infinity (captura: "Cliente 000000000002645 Leonardo").
+
+### Causa raíz confirmada
+`TrovaMappatura` prioriza el matching por Partita IVA sobre el Contact id. El Contact VAT number del test era `"ATU30871900"` (formato austriaco real: prefijo país "AT" + dígito fijo "U" + 8 dígitos).
+
+`NormalizzaPartitaIva` (y su gemela `EstraiNazioneDaCodice` en `Modulo3_NuoveAziende.bas`, usada al dar de alta clientes) asumen que tras el prefijo de 2 letras viene **sólo** la parte numérica. Para Austria eso es falso: después de "AT" viene la "U" fija, así que `"U30871900"` no pasaba el chequeo "todo dígitos" y la función devolvía el código **completo sin tocar**: `"ATU30871900"`.
+
+En "Mappature", la fila de ASI Reisen tiene COIVA `"30871900"` (correcto, sin prefijo, como Infinity lo publica normalmente), pero la fila de **Leonardo** tiene COIVA `"ATU30871900"` (con el prefijo completo incluido — un dato ya de por sí inconsistente con lo que Zucchetti documentó: *"non passare mai il prefisso nazione dentro COIVA"*). Como el diccionario `dizPerVat` indexa por el valor crudo (sin normalizar) de COIVA, la clave de Leonardo quedó literalmente `"atu30871900"` — y como `NormalizzaPartitaIva` no lograba limpiar el VAT del test, buscó exactamente esa misma cadena y la encontró: coincidencia exacta de string, cliente equivocado.
+
+### Corrección aplicada (ambos módulos)
+Se agregó el caso especial austríaco a `NormalizzaPartitaIva` (`Module1.bas`) y a `EstraiNazioneDaCodice` (`Modulo3_NuoveAziende.bas`): si el prefijo es `"AT"` y el resto empieza con `"U"` seguida de puros dígitos, se descartan ambos (`"AT"` + `"U"`) y se normaliza al número puro. Con esto, una Partita IVA `"ATU30871900"` entrante se normaliza correctamente a `"30871900"`.
+
+### ⚠️ Hallazgo más profundo — pendiente de verificar con administración, NO resuelto sólo con el fix de código
+Con la normalización corregida, el VAT del test (`"ATU30871900"` → `"30871900"`) ya **no** coincide con la clave cruda de Leonardo (`"atu30871900"`, que sigue con el prefijo) — así que hoy el fix evita la colisión concreta de este test. Pero al mirar los números de ambas fichas de "Mappature":
+
+- ASI Reisen Alpinschule Innsbruck GmbH (ANCODICE 286): COIVA `"30871900"`
+- Leonardo (ANCODICE 2645): COIVA `"ATU30871900"`
+
+**Una vez quitado el prefijo, son el MISMO número de 8 dígitos.** Esto no es algo que el código pueda resolver: o bien el VAT de "Leonardo" fue cargado/tipeado mal en algún momento (duplicando por error el de ASI Reisen), o hay alguna relación real entre ambas fichas que no conocemos. Mientras esto no se aclare, **cualquier documento cuyo Contact VAT number normalice a "30871900" seguirá siendo ambiguo** entre estos dos clientes para cualquier lógica de matching por VAT, con o sin el fix de hoy.
+
+**Pendiente — acción recomendada:**
+1. Verificar en Infinity (ficha de "Leonardo", ANCODICE 2645) si la Partita IVA `"ATU30871900"` es correcta para ese cliente o es un error de carga.
+2. Corregir manualmente el documento de prueba de hoy (prefattura 2112001 / factura "5/TER"), que quedó cargado bajo "Leonardo" en vez de ASI Reisen.
+3. Si se confirma que es un dato erróneo de "Leonardo", corregirlo en Infinity (fuera del alcance de esta herramienta).
+
+### Estado
+🟢 Bug de normalización confirmado y corregido (código). 🔴 Hallazgo de datos sin resolver — pendiente de revisión manual en Infinity. 🔴 Pendiente corregir el documento de prueba ya cargado bajo el cliente equivocado.

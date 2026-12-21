@@ -1807,6 +1807,10 @@ End Function
 ' "02345678901" (con lo zero) - ancora nessuna corrispondenza. Bug
 ' confermato in un secondo test lo stesso giorno, con la funzione gia'
 ' corretta per il prefisso ma non ancora per lo zero iniziale.
+' 21/12/2026: aggiunto caso speciale Austria - vedi nota dentro la
+' funzione. Stessa logica/stesso bug presenti anche in
+' EstraiNazioneDaCodice (Modulo3_NuoveAziende.bas): tenere allineate le
+' due funzioni se il formato cambia.
 Private Function NormalizzaPartitaIva(ByVal vat As String) As String
     Dim s As String
     s = Trim$(vat)
@@ -1820,6 +1824,33 @@ Private Function NormalizzaPartitaIva(ByVal vat As String) As String
             Loop
             NormalizzaPartitaIva = resto
             Exit Function
+        End If
+        ' Caso speciale Austria: la partita IVA austriaca ha formato
+        ' "ATU" + 8 cifre - la "U" e' fissa, fa parte del formato
+        ' nazionale (non e' un prefisso separato), quindi "resto" sopra
+        ' ("U30871900") non risultava tutto numerico e la funzione
+        ' falliva silenziosamente, lasciando l'intera stringa
+        ' "ATU30871900" invariata. BUG CONFERMATO in test reale
+        ' 21/12/2026: una prefattura con Contact VAT number
+        ' "ATU30871900" (cliente reale: ASI Reisen, COIVA Infinity
+        ' "30871900" senza prefisso) veniva invece assegnata al cliente
+        ' "Leonardo", la cui mappatura ha (erroneamente) COIVA
+        ' "ATU30871900" CON prefisso - coincidenza di stringa esatta.
+        ' Vedi hallazgo #35 in hallazgos-desarrollo.md per il seguito
+        ' (il problema di fondo e' piu' profondo: le due VAT, una volta
+        ' normalizzate, risultano numericamente IDENTICHE - da
+        ' verificare con amministrazione/Zucchetti, non risolvibile solo
+        ' con questo fix).
+        If prefisso = "AT" And Len(resto) > 1 And UCase$(Left$(resto, 1)) = "U" Then
+            Dim restoAT As String
+            restoAT = Mid$(resto, 2)
+            If Len(restoAT) > 0 And restoAT Like String$(Len(restoAT), "#") Then
+                Do While Len(restoAT) > 1 And Left$(restoAT, 1) = "0"
+                    restoAT = Mid$(restoAT, 2)
+                Loop
+                NormalizzaPartitaIva = restoAT
+                Exit Function
+            End If
         End If
     End If
     NormalizzaPartitaIva = s
