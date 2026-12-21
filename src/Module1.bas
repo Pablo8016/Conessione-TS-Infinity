@@ -2214,11 +2214,21 @@ Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azi
         dataCompetenzaIva = docDate
     End If
 
+    ' 21/12/2026 - ridefiniti MVDESART/MVDESSUP su richiesta dell'utente,
+    ' confrontando con un documento reale gia' importato in Infinity (non
+    ' da questo strumento): MVDESART porta solo "Booking " & numero TP
+    ' (colonna M di "Base TP", "Booking Nr. (order_number)"), MVDESSUP
+    ' porta il nome/codice prodotto (colonna L di "Base TP", "Trip name" -
+    ' nome storico della colonna, il contenuto reale e' il prodotto, es.
+    ' "MLSW010 Malta & Gozo Coastal Trail 8d"). Prima di questo fix
+    ' MVDESART era tripName & " - Booking " & bookingNr e MVDESSUP non
+    ' veniva mai scritto.
     ' MVDESART troncato a MAX_LEN_MVDESART caratteri (vedi nota
-    ' 14/12/2026 (7) in testa al modulo): un Trip name/Booking Nr. lungo
-    ' non deve piu' invalidare l'intero file XML.
-    Dim desart As String
-    desart = TroncaTesto(XmlEsc(tripName) & " - Booking " & XmlEsc(bookingNr), MAX_LEN_MVDESART)
+    ' 14/12/2026 (7) in testa al modulo): un numero TP lungo non deve
+    ' piu' invalidare l'intero file XML.
+    Dim desart As String, dessup As String
+    desart = TroncaTesto("Booking " & XmlEsc(bookingNr), MAX_LEN_MVDESART)
+    dessup = XmlEsc(tripName)
 
     Dim s As String
     s = s & "  <!-- cliente: " & XmlEsc(nomeAzienda) & " -->" & vbCrLf
@@ -2244,6 +2254,9 @@ Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azi
     s = s & "              <CPROWNUM_K>1</CPROWNUM_K>" & vbCrLf
     s = s & "              <MVCODICE>" & CFG_MVCODICE & "</MVCODICE>" & vbCrLf
     s = s & "              <MVDESART>" & desart & "</MVDESART>" & vbCrLf
+    If Len(dessup) > 0 Then
+        s = s & "              <MVDESSUP>" & dessup & "</MVDESSUP>" & vbCrLf
+    End If
     s = s & "              <MVNUMRIF_K>-20</MVNUMRIF_K>" & vbCrLf
     s = s & "              <MVCODIVA>" & XmlEsc(codIva) & "</MVCODIVA>" & vbCrLf
     s = s & "              <MVPREZZO>" & importoTot & "</MVPREZZO>" & vbCrLf

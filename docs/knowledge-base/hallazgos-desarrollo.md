@@ -411,4 +411,29 @@ Respondiendo a la propuesta de Pablo del 16/12 17:08 (retomar la oferta del 14/1
 3. Informar a Zucchetti si corresponde "limpiar" algo del lado de ellos para los clientes a los que ya se les aplicó el workaround manual (quedaron con el alias de federación registrado, pero eso ahora es irrelevante — no debería haber conflicto, a confirmar si surge algún caso raro).
 
 ### Estado
-🟢 Confirmado por Zucchetti y cambio de código aplicado localmente (este commit). 🟡 Pendiente de test real contra Infinity. 🟡 Pendiente sincronizar este cambio en OneDrive y en el Project de Claude, y hacer commit/push a GitHub (requiere autorización — ver sección "Reglas de trabajo con el repositorio").
+🟢 Confirmado por Zucchetti y cambio de código aplicado. 🟢 Sincronizado en GitHub (commit `9bb9464`) y en OneDrive (`00 - Doc tecnica\Module1.bas`), 21/12/2026. 🟡 Pendiente de test real contra Infinity (ver hallazgo #32 más abajo, que agrega otro cambio al mismo módulo — conviene probar ambos juntos).
+
+---
+
+## 32. Rediseño de `MVDESART`/`MVDESSUP` — "Booking" + número TP y nombre de producto (21/12/2026)
+
+**Tipo:** Hallazgo de usuario (revisión de un documento real en Infinity) + cambio de código aplicado.
+
+### Contexto
+El usuario revisó en Infinity un documento cargado por la herramienta (cliente `000000000002653`/UTracks North America, el ANCODICE duplicado de test del hallazgo #29) y notó que el campo "Descrizione" de la riga mostraba `"74 - Booking"` — un valor que no correspondía a nada reconocible. Pidió que en su lugar aparezca el **número del travel plan**, y que además se cargue el **nombre del producto** en el campo "Descrizione aggiuntiva".
+
+### Investigación
+- Se confirmó en el XSD (`ZSYS_DOCUMENTI.xsd`) que `MVDESSUP` ("Descrizione aggiuntiva", tipo `ZCPcharUnbounded`) existe como campo opcional de riga documento, **nunca escrito hasta ahora** por `XmlAddDocumento` (que solo generaba `MVDESART`).
+- Se encontró un ejemplo real de un documento ya importado (no por esta herramienta) en `ZSYS_DOCUMENTI_TRACCIATO.txt`: `MVDESART="Pacchetti Turistici - Booking 34163"`, `MVDESSUP="Piedmont - Barolo gourmet's paradise 8d"` — confirmado también visualmente por el usuario con una captura de Infinity de otro documento real (`MVDESART`="Pacchetti Turistici - Booking 11509"`, "Descrizione aggiuntiva" = "MLSW010 - Malta & Gozo Coastal Trail 8d").
+- El usuario indicó que el "número de travel plan" sale de la **columna M** de "Base TP" y el nombre de producto de la **columna L**. Se verificó contra el workbook real (`Conessione_TP_-_Infinity  TEST.xlsm`, solo lectura vía openpyxl): columna L = header **"Trip name"** (nombre histórico de la columna; el contenido real es el código+nombre del producto, ej. `"MLSW010 Malta & Gozo Coastal Trail 8d"`), columna M = header **"Booking Nr. (order_number)"** (ej. `11096`) — el "número de TP" al que se refería el usuario.
+- **Ambas columnas ya estaban siendo leídas** por el código (`tripName`/`bookingNr` en `XmlAddDocumento`) — no hizo falta ningún cambio en la Power Query, solo redefinir cómo se usan esos dos valores.
+
+### Cambio de código aplicado (`Module1.bas`, función `XmlAddDocumento`)
+- `MVDESART` pasa de `tripName & " - Booking " & bookingNr` a **`"Booking " & bookingNr`** (sigue truncado a `MAX_LEN_MVDESART`=40, aunque con un número de booking esto ya no debería ocurrir en la práctica).
+- Nueva variable `dessup`, escrita en `MVDESSUP` (nuevo tag, insertado justo después de `MVDESART` para respetar la secuencia del XSD) con el valor de `tripName` (columna L, nombre/código de producto) — solo se escribe si no está vacío.
+
+### Qué falta
+**No probado todavía contra Infinity real** — pendiente que el usuario recompile el módulo y repita un envío, confirmando visualmente en Infinity que "Descrizione" muestra `"Booking <nr>"` y "Descrizione aggiuntiva" muestra el producto. Conviene probar junto con el hallazgo #31 (MVCODCON con código interno), ya que ambos cambios están en el mismo módulo y la misma función.
+
+### Estado
+🟢 Código actualizado y sincronizado en GitHub (commit pendiente de esta sesión) y OneDrive. 🟡 Pendiente de test real.
