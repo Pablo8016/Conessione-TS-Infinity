@@ -377,3 +377,38 @@ En vez de seguir con el workaround cliente por cliente (~300 casos), se le pidi�
 - Si afecta también a "Mappature"/"Base Consolidata" (que se leen de Infinity, no de TravelSpirit) o solo a "Base TP".
 
 **Próximo paso:** retomar con el usuario cuando se continúe el desarrollo, para definir el diseño antes de tocar código.
+
+---
+
+## 31. Confirmado por Zucchetti: MVCODCON pasa a usar el código INTERNO de Infinity — se elimina el workaround del error 305 (18/12/2026)
+
+**Tipo:** Información confirmada por Zucchetti (respuesta a la propuesta del hallazgo #29) + cambio de código aplicado.
+
+### Contexto
+Respondiendo a la propuesta de Pablo del 16/12 17:08 (retomar la oferta del 14/12 de pasar siempre el código interno de Infinity en `MVCODCON`), Andrea Gaggelli confirmó el 18/12/2026 09:06 que **Zucchetti ya implementó el cambio del lado de Infinity**, en la acción `Add_`/`Update_ZSYS_DOCUMENTI`.
+
+**Resultados de las pruebas que hizo Zucchetti:**
+- Código interno `"000000000000012"` (cliente **sin** alias en el registro de federación) → **funciona**.
+- Código interno `"000000000000013"` (cliente **con** alias) → **funciona**.
+- Código externo `"TP5862"` (formato viejo) → ahora da **error 450** `"Intestatario inesistente o obsoleto"`.
+
+**Formato exacto confirmado:** el código tal como está codificado en Infinity (`ANCODICE`), **15 caracteres**, con ceros a la izquierda rellenando el valor numérico (ej. ANCODICE `221` → `"000000000000221"`).
+
+### Impacto
+- **El error 305 ("MVCODCON non presente in archivio") deja de poder ocurrir por esta causa**: ya no se depende del registro de federación, así que **el workaround manual del hallazgo #29** (re-ejecutar el alta cliente por cliente para forzar el registro del alias) **deja de ser necesario** — ni para los ~300 clientes "históricos" pendientes, ni para ninguno nuevo.
+- **Es un cambio que rompe compatibilidad**: a partir de ahora hay que mandar *siempre* el código interno; el código externo (`"TP" & ContactId`), que se usaba desde el fix (3) del 14/12/2026, ya no es válido y produce el error 450.
+
+### Cambio de código aplicado (`Module1.bas`)
+- Nueva constante `LEN_CODICE_INTERNO_MVCODCON = 15`.
+- Nueva función `PadCodiceInterno(codice)`: rellena con ceros iniciales hasta 15 caracteres (sin truncar si por algún motivo el valor ya es más largo).
+- `XmlAddDocumento`: `codCliente` pasa de `PREFISSO_CODICE_ESTERNO & Trim$(contactIdRiga)` a `PadCodiceInterno(CStr(info(0)))`, donde `info(0)` es el `ANCODICE` ya leído de "Mappature" (sin padding) — el mismo valor que antes del 14/12 se usaba (sin padding) y que Infinity rechazaba; ahora se vuelve a usar, pero con el padding correcto a 15 caracteres.
+- El parámetro `contactIdRiga` de `XmlAddDocumento` queda sin uso dentro de la función (se mantiene en la firma para no tocar las 2 call sites en `Analizza`/`Carica`).
+- La constante `PREFISSO_CODICE_ESTERNO` queda sin uso en `Module1.bas` (no se borró, por si se necesita de referencia; sigue usándose en `Modulo3_NuoveAziende.bas` para el alta de aziende/persone — **ese código externo "TP<id>" NO cambia**, el cambio de Zucchetti es específico de `ZSYS_DOCUMENTI`).
+
+### Qué falta para cerrar esto
+1. **No probado todavía contra Infinity real** desde este cambio — pendiente que el usuario recompile el módulo en Excel y repita un envío de documentos (ideal: incluir algún cliente "histórico" de los ~300 que fallaban antes con el workaround, para confirmar que ahora entra directo sin necesitar el alta previa).
+2. Confirmar con Zucchetti (o con un test) qué pasa si `info(0)` (ANCODICE de "Mappature") viniera vacío para un cliente recién dado de alta por `CaricaNuoveAziende` en el mismo ciclo — en teoría "Mappature" ya se actualiza al finalizar esa alta, antes de llegar a `Carica`, pero no se verificó explícitamente con este nuevo formato.
+3. Informar a Zucchetti si corresponde "limpiar" algo del lado de ellos para los clientes a los que ya se les aplicó el workaround manual (quedaron con el alias de federación registrado, pero eso ahora es irrelevante — no debería haber conflicto, a confirmar si surge algún caso raro).
+
+### Estado
+🟢 Confirmado por Zucchetti y cambio de código aplicado localmente (este commit). 🟡 Pendiente de test real contra Infinity. 🟡 Pendiente sincronizar este cambio en OneDrive y en el Project de Claude, y hacer commit/push a GitHub (requiere autorización — ver sección "Reglas de trabajo con el repositorio").

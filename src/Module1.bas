@@ -352,6 +352,17 @@ Private Const SALES_TYPE_DIRECTA As String = "directa"
 ' modulo e XmlAddDocumento) - tenere allineato ai due moduli se cambia.
 Private Const PREFISSO_CODICE_ESTERNO As String = "TP"
 
+' 18/12/2026 - Zucchetti ha modificato Add_/Update_ZSYS_DOCUMENTI per
+' accettare il codice CLIENTE INTERNO di Infinity in MVCODCON (risposta
+' Andrea Gaggelli, 18/12 09:06, in risposta alla nostra proposta del
+' 16/12 17:08 - vedi hallazgo #29/#31 in docs/knowledge-base). Confermato
+' con test su entrambi i casi (cliente con/senza alias nel registro di
+' federazione): il codice esterno "TP<id>" ora da' invece errore 450
+' "Intestatario inesistente o obsoleto". Formato richiesto: codice
+' numerico di "Mappature" (ANCODICE, senza padding), riempito con zeri
+' iniziali fino a LEN_CODICE_INTERNO_MVCODCON caratteri totali.
+Private Const LEN_CODICE_INTERNO_MVCODCON As Long = 15
+
 ' Classificazione Azienda/Persona (AGGIORNATA 16/12/2026): si basa sulla
 ' colonna "Sales type" di Base TP ("agencia" -> Azienda, "directa" ->
 ' Persona), NON PIU' sul Contact VAT number vuoto/valorizzato (regola
@@ -2117,6 +2128,24 @@ Private Function TroncaTesto(ByVal testo As String, ByVal maxLen As Long) As Str
     End If
 End Function
 
+' Riempie con zeri iniziali il codice cliente INTERNO di Infinity (ANCODICE,
+' letto da "Mappature" senza padding, es. "221") fino a
+' LEN_CODICE_INTERNO_MVCODCON caratteri (es. "000000000000221"), formato
+' richiesto da Zucchetti per MVCODCON dal 18/12/2026 (vedi nota in testa
+' al modulo e in XmlAddDocumento). Se il valore e' piu' lungo del
+' limite (caso anomalo, non dovrebbe succedere) viene restituito cosi'
+' com'e', senza troncarlo, per non corrompere silenziosamente un codice
+' cliente valido.
+Private Function PadCodiceInterno(ByVal codice As String) As String
+    Dim t As String
+    t = Trim$(codice)
+    If Len(t) < LEN_CODICE_INTERNO_MVCODCON Then
+        PadCodiceInterno = String$(LEN_CODICE_INTERNO_MVCODCON - Len(t), "0") & t
+    Else
+        PadCodiceInterno = t
+    End If
+End Function
+
 ' Costruisce il blocco Add_ZSYS_DOCUMENTI / Update_ZSYS_DOCUMENTI per una
 ' riga di Base Nuovi o Base Modifiche.
 ' 'info' = Array(codCliente_interno[non piu' usato per MVCODCON, vedi
@@ -2125,19 +2154,26 @@ End Function
 ' 'codIva' = Codice IVA A LIVELLO DI DOCUMENTO (colonna COL_CODICE_IVA_*),
 '            quello che va nel XML.
 ' 'contactIdRiga' = Contact id TravelSpirit della riga (Base Nuovi/
-'            Modifiche), usato per ricostruire il codice ESTERNO del
-'            cliente ("TP" & contactId) da passare in MVCODCON.
+'            Modifiche) - non piu' usato per MVCODCON dal 18/12/2026 (vedi
+'            sotto), mantenuto nella firma solo per non toccare le 2 call
+'            site in Analizza/Carica.
 '
-' 14/12/2026 - risposta Zucchetti (Andrea Gaggelli, 14:36): MVCODCON deve
-' riportare il codice ESTERNO del cliente (es. "TP98001"), non il codice
-' interno Infinity che leggiamo da "Mappature" (es. "000000000002618",
-' ne' senza gli zeri) - e' l'import su AHRW che risolve da solo a
-' quale cliente interno corrisponde. Prima di questo fix si passava
-' info(0) (il codice interno), che Infinity rifiutava con l'errore 305
-' "non presente in archivio... tabella CONTI". Il Codice Cliente letto da
-' "Mappature" (info(0)) resta comunque necessario per MappaturaCompleta/
-' TrovaMappatura (per sapere SE il cliente e' mappato), solo non viene
-' piu' usato per costruire MVCODCON.
+' 14/12/2026 - risposta Zucchetti (Andrea Gaggelli, 14:36): MVCODCON
+' doveva riportare il codice ESTERNO del cliente (es. "TP98001"), non il
+' codice interno Infinity letto da "Mappature" - l'errore 305 "non
+' presente in archivio... tabella CONTI" veniva da un uso scorretto del
+' codice interno non formattato. QUESTA REGOLA E' STATA SOSTITUITA IL
+' 18/12/2026 (vedi nota sotto): non vale piu'.
+'
+' 18/12/2026 - Zucchetti ha modificato Add_/Update_ZSYS_DOCUMENTI: ora
+' MVCODCON deve riportare il codice INTERNO di Infinity (quello letto da
+' "Mappature", info(0) = ANCODICE), riempito con zeri iniziali fino a
+' LEN_CODICE_INTERNO_MVCODCON (15) caratteri. Questo risolve alla radice
+' l'errore 305 per i ~300 clienti "storici" mai passati da "Carica nuove
+' aziende e persone" (il workaround manuale cliente-per-cliente, vedi
+' hallazgo #29, non e' piu' necessario). Il codice ESTERNO ("TP" &
+' contactId) ora da' errore 450 "Intestatario inesistente o obsoleto" -
+' NON va piu' usato in MVCODCON.
 '
 ' 14/12/2026 (6): ordine dei campi dentro ZSYS_DOCUMENTI_d corretto per
 ' rispettare la xs:sequence di ZSYS_DOCUMENTI.xsd (vedi nota in testa al
@@ -2161,10 +2197,12 @@ Private Function XmlAddDocumento(ws As Worksheet, r As Long, offset As Long, azi
     Dim conto As String, codPag As String
     conto = info(2): codPag = info(3)
 
-    ' MVCODCON = codice ESTERNO ("TP" & Contact id), non il codice interno
-    ' di "Mappature" - vedi nota 14/12/2026 sopra.
+    ' MVCODCON = codice INTERNO di Infinity letto da "Mappature" (info(0),
+    ' ANCODICE), riempito con zeri iniziali a LEN_CODICE_INTERNO_MVCODCON
+    ' caratteri - vedi nota 18/12/2026 sopra. Sostituisce il vecchio
+    ' codice ESTERNO ("TP" & Contact id, fix 14/12/2026).
     Dim codCliente As String
-    codCliente = PREFISSO_CODICE_ESTERNO & Trim$(contactIdRiga)
+    codCliente = PadCodiceInterno(CStr(info(0)))
 
     ' Competenza IVA (MVDATCIV) = Data di registrazione + 1 mese, solo se
     ' il Causale e' PREF7 (DateAdd gestisce correttamente i mesi corti:
