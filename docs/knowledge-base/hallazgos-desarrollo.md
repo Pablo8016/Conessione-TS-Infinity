@@ -364,19 +364,33 @@ En vez de seguir con el workaround cliente por cliente (~300 casos), se le pidi�
 
 ---
 
-## Requisito pendiente #30 — Filtro de fechas "desde-hasta" para "Aggiorna" (solicitado por administración, 16/12/2026)
+## Requisito pendiente #30 — Filtro de fechas "desde-hasta" para "Aggiorna" (solicitado por administración, 16/12/2026) — ✅ RESUELTO 21/12/2026
 
-**Tipo:** Requisito de cliente (administración), NO HALLAZGO. Pendiente de implementar.
+**Tipo:** Requisito de cliente (administración). **Implementado y confirmado funcionando por el usuario.**
 
-**Pedido textual:** administración pidió poder ingresar un rango de fechas "desde-hasta" para correr la actualización. Actualmente "Aggiorna" baja TODO lo que hay en TravelSpirit (Base TP, vía la query Power Query); administración quiere que se baje solo lo que coincida con el rango de fechas ingresado por ellos.
+**Pedido textual:** administración pidió poder ingresar un rango de fechas "desde-hasta" para correr la actualización. Antes, "Aggiorna" bajaba TODO lo que hay en TravelSpirit (Base TP, vía la query Power Query); administración quería que se baje solo lo que coincida con el rango de fechas ingresado por ellos.
 
-**Estado:** solo recordatorio/registro del requisito — sin análisis de implementación ni decisión de diseño todavía. A definir en una futura sesión:
-- Dónde se ingresa el rango (celdas en el foglio "Main", inputbox, parámetros de la query Power Query).
-- Sobre qué columna de fecha se filtra (probablemente "Document date" de Base TP/TravelSpirit).
-- Si el filtro se aplica en la query Power Query (parámetro de consulta, más eficiente) o después, en VBA, sobre el array ya descargado.
-- Si afecta también a "Mappature"/"Base Consolidata" (que se leen de Infinity, no de TravelSpirit) o solo a "Base TP".
+**Decisión de diseño:** filtrar directamente en la propia query de Power Query de "Base TP" (no en VBA post-descarga) — más eficiente, trae menos datos desde TravelSpirit en cada `Aggiorna`.
 
-**Próximo paso:** retomar con el usuario cuando se continúe el desarrollo, para definir el diseño antes de tocar código.
+**Implementación:**
+- Dos celdas con nombre en el workbook: `FechaDesde` / `FechaHasta` (etiquetas sugeridas en italiano: "Data da" / "Data a"). Si una queda vacía, no se aplica ese límite.
+- Validación de datos de Excel (Dati → Convalida dati → tipo "Data") en ambas celdas, para evitar que se cargue algo que no sea una fecha válida.
+- Al final del M code de la query (después del paso que castea `"Document date"` a `type date`), se agregó:
+  ```
+  CeldaDesde = Excel.CurrentWorkbook(){[Name="FechaDesde"]}[Content]{0}[Column1],
+  CeldaHasta = Excel.CurrentWorkbook(){[Name="FechaHasta"]}[Content]{0}[Column1],
+  FechaDesde = if CeldaDesde = null then null else Date.From(CeldaDesde),
+  FechaHasta = if CeldaHasta = null then null else Date.From(CeldaHasta),
+  FiltradoPorFecha = Table.SelectRows(Tipos, each
+      (FechaDesde = null or [Document date] = null or [Document date] >= FechaDesde) and
+      (FechaHasta = null or [Document date] = null or [Document date] <= FechaHasta)
+  )
+  ```
+- Al combinar dos orígenes (la base SQL de TravelSpirit + `Excel.CurrentWorkbook()`), Power Query pide clasificar "Livelli di privacy" la primera vez — resuelto marcando "Ignora i controlli dei livelli di privacy per questo file".
+
+**Query M completa (con el filtro ya incorporado) guardada como documento de proyecto Claude:** `claude/Base TP - Power Query M (con filtro de fechas).txt`.
+
+**Limitación conocida, no resuelta (no pedida por el usuario):** si `FechaDesde` queda posterior a `FechaHasta`, no hay error — el filtro simplemente no encuentra ninguna fila y "Base TP" queda vacía en silencio. Se ofreció agregar un chequeo explícito que lance un error claro en ese caso, pendiente si se quiere en el futuro.
 
 ---
 

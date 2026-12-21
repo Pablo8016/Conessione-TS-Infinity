@@ -1,0 +1,97 @@
+let
+    Origine = Sql.Database("ovn2qsd5j2ge3hggu4tseesl5a-wuwgvfd5ttnu3ojp4utvp2bt24.datawarehouse.fabric.microsoft.com", "WH_TravelSpirit"),
+
+    // --- Documentos factura vigentes, solo oficina Italia (officeId = 3) ---
+    bronze_status_items = Origine{[Schema="bronze",Item="status_items"]}[Data],
+    Facturas_vigentes_todas = Table.SelectRows(bronze_status_items, each [status] = "invoice" and [_is_current] = true),
+    Facturas_vigentes = Table.SelectRows(Facturas_vigentes_todas, each [officeId] = 3),
+
+    // --- Líneas ligadas a cada documento ---
+    bronze_status_item_elements = Origine{[Schema="bronze",Item="status_item_elements"]}[Data],
+    Links_vigentes = Table.SelectRows(bronze_status_item_elements, each [_is_current] = true),
+
+    bronze_elements = Origine{[Schema="bronze",Item="elements"]}[Data],
+    Elements_vigentes = Table.SelectRows(bronze_elements, each [_is_current] = true),
+    Elements_total = Table.AddColumn(Elements_vigentes, "line_total",
+        each Number.FromText(Text.From([amount]), "en-US") * Number.FromText(Text.From([price]), "en-US"), type number),
+    Elements_slim = Table.SelectColumns(Elements_total, {"id", "line_total"}),
+
+    Links_con_total = Table.NestedJoin(Links_vigentes, {"elementId"}, Elements_slim, {"id"}, "ElementInfo", JoinKind.LeftOuter),
+    Links_expandido = Table.ExpandTableColumn(Links_con_total, "ElementInfo", {"line_total"}),
+    Totales_por_documento = Table.Group(Links_expandido, {"statusItemId"}, {
+        {"Total (excl. VAT)", each List.Sum(List.RemoveNulls([line_total])), type number}
+    }),
+
+    // --- Travel plan vigente, con subContactId (agencia, si la hay) ---
+    bronze_travelplans = Origine{[Schema="bronze",Item="travelplans"]}[Data],
+    TravelPlans_vigentes = Table.SelectRows(bronze_travelplans, each [_is_current] = true),
+    TravelPlans_slim = Table.SelectColumns(TravelPlans_vigentes, {"id", "description", "subContactId"}),
+
+    // --- Contactos vigentes, con nombre resuelto (company si existe, si no name + surname) ---
+    bronze_contacts = Origine{[Schema="bronze",Item="contacts"]}[Data],
+    Contacts_vigentes = Table.SelectRows(bronze_contacts, each [_is_current] = true),
+    Contacts_con_nombre = Table.AddColumn(Contacts_vigentes, "Resolved name",
+        each if [company] <> null and Text.Trim(Text.From([company])) <> "" then Text.From([company])
+             else Text.Trim(Text.Combine({Text.From([name]), Text.From([surname])}, " ")),
+        type text),
+    Contacts_slim = Table.SelectColumns(Contacts_con_nombre, {"id", "Resolved name", "country"}),
+
+    // --- Unión con totales y travel plan ---
+    Con_totales = Table.NestedJoin(Facturas_vigentes, {"id"}, Totales_por_documento, {"statusItemId"}, "Totales", JoinKind.LeftOuter),
+    Expandido1 = Table.ExpandTableColumn(Con_totales, "Totales", {"Total (excl. VAT)"}),
+
+    Con_viaje = Table.NestedJoin(Expandido1, {"orderId"}, TravelPlans_slim, {"id"}, "ViajeInfo", JoinKind.LeftOuter),
+    Expandido2 = Table.ExpandTableColumn(Con_viaje, "ViajeInfo", {"description", "subContactId"}, {"Trip name", "subContactId"}),
+
+    // --- Resolver qué contacto mostrar: agencia (subContactId) si existe, si no el pasajero (customerId) ---
+    Con_contacto_resuelto = Table.AddColumn(Expandido2, "ResolvedContactId",
+        each if [subContactId] <> null then [subContactId] else [customerId], Int64.Type),
+    Con_tipo_venta = Table.AddColumn(Con_contacto_resuelto, "Sales type",
+        each if [subContactId] <> null then "Agencia" else "Directa", type text),
+
+    Con_contacto = Table.NestedJoin(Con_tipo_venta, {"ResolvedContactId"}, Contacts_slim, {"id"}, "ContactoInfo", JoinKind.LeftOuter),
+    Expandido3 = Table.ExpandTableColumn(Con_contacto, "ContactoInfo", {"Resolved name", "country"}, {"Contact name", "Contact country"}),
+
+    // --- Selección y nombres finales de columna ---
+    Columnas_finales = Table.SelectColumns(Expandido3, {
+        "id", "itemDate", "currency", "Total (excl. VAT)", "ResolvedContactId", "Contact name", "Contact country",
+        "Sales type", "Trip name", "orderId"
+    }),
+    Con_vat_vacio = Table.AddColumn(Columnas_finales, "Contact VAT number", each null, type text),
+
+    // --- Placeholder: Direccion y CAP, en blanco hasta tener fuente confirmada (contact_info.data, aun sin estructurar) ---
+    Con_direccion_vacia = Table.AddColumn(Con_vat_vacio, "Address", each null, type text),
+    Con_cap_vacio = Table.AddColumn(Con_direccion_vacia, "CAP", each null, type text),
+
+    Renombrado = Table.RenameColumns(Con_cap_vacio, {
+        {"id", "Document id"},
+        {"itemDate", "Document date"},
+        {"currency", "Document currency"},
+        {"ResolvedContactId", "Contact id"},
+        {"orderId", "Booking Nr. (order_number)"}
+    }),
+    Orden_final = Table.ReorderColumns(Renombrado, {
+        "Document id", "Document date", "Document currency", "Total (excl. VAT)",
+        "Contact id", "Contact name", "Contact country", "Contact VAT number", "Address", "CAP",
+        "Sales type", "Trip name", "Booking Nr. (order_number)"
+    }),
+    Tipos = Table.TransformColumnTypes(Orden_final, {
+        {"Document date", type date}, {"Total (excl. VAT)", type number}
+    }),
+
+    // --- 21/12/2026: Filtro de rango de fechas "Data da / Data a" (requisito
+    //     pendiente #30, pedido por amministrazione). Lee dos celdas con
+    //     nombre del workbook (FechaDesde / FechaHasta); si alguna esta
+    //     vacia, no se aplica ese limite. Se filtra sobre "Document date",
+    //     ya convertida a "type date" en el paso anterior.
+    CeldaDesde = Excel.CurrentWorkbook(){[Name="FechaDesde"]}[Content]{0}[Column1],
+    CeldaHasta = Excel.CurrentWorkbook(){[Name="FechaHasta"]}[Content]{0}[Column1],
+    FechaDesde = if CeldaDesde = null then null else Date.From(CeldaDesde),
+    FechaHasta = if CeldaHasta = null then null else Date.From(CeldaHasta),
+
+    FiltradoPorFecha = Table.SelectRows(Tipos, each
+        (FechaDesde = null or [Document date] = null or [Document date] >= FechaDesde) and
+        (FechaHasta = null or [Document date] = null or [Document date] <= FechaHasta)
+    )
+in
+    FiltradoPorFecha
