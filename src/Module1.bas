@@ -1597,7 +1597,7 @@ End Sub
 ' di consultazione, Analizza/Carica continuano a leggere solo le colonne
 ' 1-11.
 ' Corrispondenza campi Infinity -> colonne 1-11 di "Base Consolidata":
-'   Document id <- MVSERIAL_K (21/12/2026: prima MVNUMDOC, vedi nota sopra) | Document date <- MVDATDOC
+'   Document id <- MVNUMDOC, solo righe con MVCLADOC="DI" (21/12/2026: vedi nota sopra) | Document date <- MVDATDOC
 '   Document currency <- MVCODVAL | Total (excl. VAT) <- MVPREZZO
 '   Contact id/name/VAT <- risolti da MVCODCON via "Mappature"
 '   Trip name / Booking Nr. <- da MVDESART (vedi SpezzaDesart)
@@ -1609,29 +1609,41 @@ End Sub
 ' foglio "Log", tipo "Log Lettura Documenti") - "Base Consolidata" resta
 ' quella della corsa precedente in entrambi i casi.
 '
-' 21/12/2026 - BUG CRITICO TROVATO E RISOLTO (hallazgo utente): il
-' matching con Base TP usava MVNUMDOC come "Document id" - ma MVNUMDOC e'
-' il numero della PREFATTURA, che secondo il tracciato Zucchetti viene
-' RINUMERATO quando la prefattura si converte in fattura di vendita
-' definitiva ("la fattura generata da AHRW avra' comunque la sua
-' numerazione progressiva") - confermato anche visivamente dall'utente:
-' stessa prefattura di test vista come "4/TER" da convertita, poi come
-' "905/TS" (numero E serie diversi) una volta confermata in Infinity.
-' Risultato: dopo la conversione, "Aggiorna" non riconosceva piu' il
-' documento come gia' caricato (MVNUMDOC letto da Infinity non
-' corrispondeva piu' al Document id di Base TP), "Analizza" lo
-' ri-marcava come "Nuovo", e "Carica" avrebbe rimandato un Add_ con lo
-' stesso MVSERIAL_K originale - rischiando di toccare una fattura gia'
-' confermata/inviata al cliente, senza che l'utente se ne accorgesse.
-' Fix: il matching usa ora MVSERIAL_K (colonna 1, non MVNUMDOC colonna
-' 5) - e' la chiave esterna che SIAMO NOI a impostare in ogni
-' Add_ZSYS_DOCUMENTI (= Document id di TravelSpirit) e che, a differenza
-' di MVNUMDOC, deve restare stabile per tutta la vita del documento (e'
-' il meccanismo stesso con cui Zucchetti ci ha detto di fare "Update_":
-' rimandare Add_ con lo stesso MVSERIAL_K). Verificare pero' con un test
-' reale che MVSERIAL_K sopravviva intatto anche DOPO la conversione in
-' fattura definitiva (non solo da prefattura) - vedi stato in
-' hallazgos-desarrollo.md.
+' 21/12/2026 - BUG CRITICO TROVATO (hallazgo utente) E FIX RIVISTO DOPO
+' TEST REALE: il matching con Base TP usava MVNUMDOC come "Document id" -
+' ma MVNUMDOC e' il numero della PREFATTURA, che secondo il tracciato
+' Zucchetti viene RINUMERATO quando la prefattura si converte in fattura
+' di vendita definitiva ("la fattura generata da AHRW avra' comunque la
+' sua numerazione progressiva") - confermato anche visivamente
+' dall'utente: stessa prefattura di test vista come "4/TER" da
+' convertita, poi come "905/TS" (numero E serie diversi) una volta
+' confermata in Infinity.
+'
+' Primo tentativo di fix (scartato): usare MVSERIAL_K (colonna 1) al
+' posto di MVNUMDOC, assumendo che fosse la chiave esterna stabile che
+' NOI impostiamo in ogni Add_ZSYS_DOCUMENTI. Un test integrale reale
+' (21/12/2026, documento Document id "2112001") ha smentito questa
+' assunzione: il campo che la query di lettura
+' zsys_qelenco_documenti_webservices_TabularQuery chiama "MVSERIAL_K" in
+' realta' restituisce il CORRELATIVO INTERNO di Infinity (coincide con
+' "MVSERIAL" della conferma di scrittura, es. "0000013412"), non il
+' valore che abbiamo impostato noi (2112001). Inoltre questo correlativo
+' CAMBIA anch'esso alla conversione in fattura (riga prefattura
+' MVSERIAL_K-letto=13412, riga fattura definitiva MVSERIAL_K-letto=13413)
+' - quindi e' ANCHE PEGGIORE di MVNUMDOC per questo scopo: non ha nessuna
+' relazione con il Document id di TravelSpirit, in nessun momento.
+'
+' Fix definitivo: si torna a MVNUMDOC (colonna 5), che e' davvero il
+' valore che impostiamo noi ed e' stabile finche' il documento resta una
+' prefattura - MA si restringe il confronto alle sole righe con
+' MVCLADOC = "DI" (prefatture), escludendo le righe gia' convertite in
+' fattura definitiva (MVCLADOC = "FA", MVNUMDOC rinumerato). La
+' conversione in fattura NON sovrascrive/cancella la riga della
+' prefattura in Infinity: ne crea una seconda, separata (confermato nel
+' test) - quindi la riga "DI" con il nostro MVNUMDOC originale resta
+' sempre disponibile per il matching, e non serve riconoscere la fattura
+' convertita: una volta confermata da amministrazione, quel documento
+' esce dal nostro flusso e non lo tocchiamo piu'.
 Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) As Long
     If nRigheMappatura < 0 Then
         RicostruisciBaseConsolidataDaInfinity = -1
@@ -1659,10 +1671,12 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
 
     ' colonne fisse di arrDoc (stesso ordine di CampiTabularDocumenti in
     ' Modulo6_LecturaDocumenti.bas)
-    ' 21/12/2026: COLDOC_MVSERIAL_K (chiave esterna stabile, impostata da
-    ' noi) sostituisce COLDOC_MVNUMDOC (rinumerato da Infinity alla
-    ' conversione in fattura definitiva) per il matching - vedi nota sopra.
-    Const COLDOC_MVSERIAL_K As Long = 1
+    ' 21/12/2026: si usa di nuovo COLDOC_MVNUMDOC (colonna 5) per il
+    ' Document id, ma SOLO per le righe con MVCLADOC = "DI" (prefatture) -
+    ' vedi nota sopra. Le righe gia' convertite in fattura (MVCLADOC =
+    ' "FA") vengono escluse del tutto da "Base Consolidata".
+    Const COLDOC_MVCLADOC As Long = 4
+    Const COLDOC_MVNUMDOC As Long = 5
     Const COLDOC_MVDATDOC As Long = 6
     Const COLDOC_MVCODCON As Long = 11
     Const COLDOC_MVCODVAL As Long = 13
@@ -1675,7 +1689,17 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
     Dim rIn As Long
     Dim nRisolti As Long
 
+    Dim nEsclusiFattura As Long
     For rIn = 1 To UBound(arrDoc, 1)
+        ' 21/12/2026: salta le righe gia' convertite in fattura definitiva
+        ' (MVCLADOC <> "DI") - vedi nota sopra: non servono al matching e
+        ' il loro MVNUMDOC e' stato rinumerato da Infinity, quindi
+        ' entrerebbe in conflitto con un Document id reale di Base TP.
+        If Trim$(CStr(arrDoc(rIn, COLDOC_MVCLADOC))) <> CFG_MVCLADOC Then
+            nEsclusiFattura = nEsclusiFattura + 1
+            GoTo RigaDocSuccessiva
+        End If
+
         Dim mvCodCon As String
         mvCodCon = Trim$(CStr(arrDoc(rIn, COLDOC_MVCODCON)))
         Dim trovato As Boolean
@@ -1707,7 +1731,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
 
         Dim rigaArr(1 To COL_ULTIMO_CAMPO_INFINITY) As Variant
         Dim docId As String
-        docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVSERIAL_K))))
+        docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC))))
         rigaArr(1) = docId & "|" & contactIdChiave
         rigaArr(2) = docId
         rigaArr(3) = DataDocumentoConsolidata(arrDoc(rIn, COLDOC_MVDATDOC))
@@ -1738,6 +1762,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
         Next cCampo
 
         righeOut.Add rigaArr
+RigaDocSuccessiva:
     Next rIn
 
     If righeOut.Count > 0 Then
@@ -1754,7 +1779,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
         Foglio5.Range(Foglio5.Cells(2, 1), Foglio5.Cells(1 + righeOut.Count, COL_ULTIMO_CAMPO_INFINITY)).Value = arrFinal
     End If
 
-    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", UBound(arrDoc, 1) & " documenti ricevuti da Infinity, tutti scritti in 'Base Consolidata' (" & nRisolti & " con Contact id risolto, " & (righeOut.Count - nRisolti) & " con MVCODCON non mappato/AN__NOTE non ancora valorizzato - Contact id di fallback '?MVCODCON')."
+    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", UBound(arrDoc, 1) & " documenti ricevuti da Infinity, " & righeOut.Count & " scritti in 'Base Consolidata' (" & nRisolti & " con Contact id risolto, " & (righeOut.Count - nRisolti) & " con MVCODCON non mappato/AN__NOTE non ancora valorizzato - Contact id di fallback '?MVCODCON'; " & nEsclusiFattura & " esclusi perche' gia' convertiti in fattura definitiva, MVCLADOC<>'DI')."
     RicostruisciBaseConsolidataDaInfinity = righeOut.Count
     Exit Function
 
