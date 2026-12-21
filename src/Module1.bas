@@ -1994,17 +1994,45 @@ PuliziaCarica:
     MsgBox "Si e' verificato un errore durante il caricamento: " & Err.Description, vbCritical
 End Sub
 
-' Legge il valore di una colonna dati (per nome header di Base TP) da una
-' riga di Base Nuovi/Modifiche. Solo per le 9 colonne che vengono da Base
-' TP - il Codice IVA documento-livello si legge per posizione fissa
-' (COL_CODICE_IVA_*), non ha un header su Base TP.
+' 21/12/2026 - BUG CRITICO TROVATO E RISOLTO (stessa famiglia del
+' hallazgo #27, ma qui mai corretto finora): ValoreHeader calcolava la
+' colonna da leggere in Base Nuovi/Modifiche come
+' "TrovaCol(Foglio4, headerName) + offset" - cioe' usava la posizione
+' FISICA dell'header in Base TP. Ma "Analizza" scrive Base Nuovi/
+' Modifiche sempre nell'ORDINE UFFICIALE fisso (1 Document id ... 9
+' Sales type, 10 Trip name, 11 Booking Nr. - vedi NomeColonnaDatiTP),
+' NON nell'ordine fisico di Base TP. Nel workbook reale, "Address"/"CAP"
+' sono fisicamente inserite tra "Contact VAT number" e "Sales type" -
+' quindi TrovaCol(Foglio4,"Trip name") restituiva 12 (posizione fisica)
+' invece di 10 (indice ufficiale), e ValoreHeader finiva per leggere
+' colonne sbagliate (confermato: leggeva il Codice IVA documento al
+' posto di "Trip name", producendo il valore "74 - Booking" segnalato
+' dall'utente - "74" era il Codice IVA, non un Trip name). Fix: nuova
+' funzione IndiceUfficialeDatiTP (inversa di NomeColonnaDatiTP) sostituisce
+' del tutto TrovaCol(Foglio4, ...) - non dipende piu' in alcun modo
+' dall'ordine fisico delle colonne in Base TP.
+Private Function IndiceUfficialeDatiTP(ByVal headerName As String) As Long
+    Dim i As Long
+    For i = 1 To N_DATA_COLS
+        If NomeColonnaDatiTP(i) = headerName Then
+            IndiceUfficialeDatiTP = i
+            Exit Function
+        End If
+    Next i
+    IndiceUfficialeDatiTP = 0
+End Function
+
+' Legge il valore di una colonna dati (per nome header "ufficiale", vedi
+' NomeColonnaDatiTP) da una riga di Base Nuovi/Modifiche. Solo per le 11
+' colonne che vengono da Base TP - il Codice IVA documento-livello si
+' legge per posizione fissa (COL_CODICE_IVA_*), non ha un header.
 Private Function ValoreHeader(ws As Worksheet, r As Long, offset As Long, headerName As String) As Variant
-    Dim colTP As Long
-    colTP = TrovaCol(Foglio4, headerName)
-    If colTP = 0 Then
+    Dim idxUfficiale As Long
+    idxUfficiale = IndiceUfficialeDatiTP(headerName)
+    If idxUfficiale = 0 Then
         ValoreHeader = ""
     Else
-        ValoreHeader = ws.Cells(r, colTP + offset).Value
+        ValoreHeader = ws.Cells(r, idxUfficiale + offset).Value
     End If
 End Function
 

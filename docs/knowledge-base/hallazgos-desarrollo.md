@@ -433,7 +433,37 @@ El usuario revisó en Infinity un documento cargado por la herramienta (cliente 
 - Nueva variable `dessup`, escrita en `MVDESSUP` (nuevo tag, insertado justo después de `MVDESART` para respetar la secuencia del XSD) con el valor de `tripName` (columna L, nombre/código de producto) — solo se escribe si no está vacío.
 
 ### Qué falta
-**No probado todavía contra Infinity real** — pendiente que el usuario recompile el módulo y repita un envío, confirmando visualmente en Infinity que "Descrizione" muestra `"Booking <nr>"` y "Descrizione aggiuntiva" muestra el producto. Conviene probar junto con el hallazgo #31 (MVCODCON con código interno), ya que ambos cambios están en el mismo módulo y la misma función.
+**No probado todavía contra Infinity real** — pendiente que el usuario recompile el módulo y repita un envío, confirmando visualmente en Infinity que "Descrizione" muestra `"Booking <nr>"` y "Descrizione aggiuntiva" muestra el producto. Conviene probar junto con el hallazgo #31 (MVCODCON con código interno) y el #33 (bug de `ValoreHeader`, ver abajo), ya que los tres cambios están en el mismo módulo y afectan la misma función.
 
 ### Estado
-🟢 Código actualizado y sincronizado en GitHub (commit pendiente de esta sesión) y OneDrive. 🟡 Pendiente de test real.
+🟢 Código actualizado y sincronizado en GitHub y OneDrive (ver hallazgo #33, mismo commit). 🟡 Pendiente de test real.
+
+---
+
+## 33. BUG CRÍTICO: `ValoreHeader` leía Base Nuovi/Modifiche por posición FÍSICA de Base TP, no por índice oficial — causa real de "74 - Booking" (21/12/2026)
+
+**Tipo:** Hallazgo técnico (bug de código, misma familia que el hallazgo #27) + corrección aplicada.
+
+### Cómo se encontró
+Analizando el hallazgo #32 ("Descrizione" mostraba `"74 - Booking"`), el usuario preguntó — con buen criterio — si el código no debería estar tomando los valores de "Base Nuovi"/"Base Modifiche" en vez de "Base TP" directamente. Revisando `ValoreHeader` (la función que usa `Carica`/`XmlAddDocumento` para leer `Trip name`, `Booking Nr.`, `Contact id`, `Contact VAT number`, `Document id/date/currency`, `Total`, `Contact name` desde esas hojas) se encontró que, aunque en efecto lee de Base Nuovi/Modifiche, calculaba mal la columna.
+
+### Causa raíz
+```vba
+colTP = TrovaCol(Foglio4, headerName)         ' posición FÍSICA del header en Base TP
+ValoreHeader = ws.Cells(r, colTP + offset)    ' ws = Base Nuovi/Modifiche
+```
+Esto asume que la columna donde está un dato en "Base Nuovi"/"Base Modifiche" coincide con la posición física de ese header en "Base TP". Pero `Analizza` (ya corregido en el hallazgo #27) escribe esas hojas siempre en el **orden oficial fijo** de `NomeColonnaDatiTP`/`MappaColonneDatiTP` (1 Document id … 9 Sales type, 10 Trip name, 11 Booking Nr.), **no** en el orden físico de Base TP.
+
+En el Base TP real (verificado contra el workbook TEST), el orden físico es …, Contact VAT number(8), **Address(9), CAP(10)**, Sales type(11), Trip name(12), Booking Nr.(13) — Address/CAP quedaron insertadas en el medio. Entonces `TrovaCol(Foglio4,"Trip name")` devolvía **12** (física) en vez de **10** (oficial), y `ValoreHeader` leía la columna `12+offset` de Base Nuovi — que resulta ser la columna del **Código IVA documento** (`COL_CODICE_IVA_NUOVI`), no "Trip name". Esto explica exactamente el síntoma del hallazgo #32: el `"74"` que aparecía no era un Trip name corrupto, era literalmente el código IVA del documento (74 es uno de los valores típicos de IVA usados). "Booking Nr." leía a su vez una columna vacía más allá de los datos, de ahí el `"- Booking "` sin número.
+
+**Alcance:** afecta a los 7 campos que `ValoreHeader` lee en `Carica` (`Contact id`, `Contact VAT number`, `Document id/date/currency`, `Total`, `Contact name`, `Trip name`, `Booking Nr.`) cada vez que la posición física de ese header en Base TP no coincide con su índice oficial. Hoy eso afecta concretamente a Sales type/Trip name/Booking Nr. (por Address/CAP insertadas en el medio); es un bug latente para cualquier futuro reordenamiento de columnas en Base TP.
+
+### Corrección aplicada (`Module1.bas`)
+- Nueva función `IndiceUfficialeDatiTP(headerName)`: inversa de `NomeColonnaDatiTP`, devuelve el índice oficial (1-11) del header, sin ninguna dependencia de Base TP.
+- `ValoreHeader` reemplaza `TrovaCol(Foglio4, headerName)` por `IndiceUfficialeDatiTP(headerName)` — ya no consulta Base TP en absoluto para resolver la columna, solo el índice oficial fijo.
+
+### Qué falta
+**No probado todavía contra Infinity real.** Pendiente: recompilar el módulo y repetir un envío de documentos (ideal: el mismo tipo de caso que mostró `"74 - Booking"`), confirmando que ahora `Trip name`/`Booking Nr.` (y de paso `Contact id`/`Contact VAT number`/etc.) se leen correctamente de "Base Nuovi"/"Base Modifiche".
+
+### Estado
+🟢 Código corregido y sincronizado en GitHub y OneDrive (mismo commit que el hallazgo #31/#32). 🟡 Pendiente de test real — este fix, el de MVCODCON (#31) y el de MVDESART/MVDESSUP (#32) conviene probarlos juntos en la misma tanda, ya que están en el mismo módulo.
