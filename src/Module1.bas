@@ -1464,11 +1464,23 @@ End Function
 ' Infinity come testo (es. "151210.0" -> "151210"), per confrontarlo con
 ' "Document id" di Base TP (numero intero puro, senza decimale) - vedi
 ' nota 15/12/2026 (8b) in testa al modulo.
+'
+' 21/12/2026: tolti anche eventuali zeri iniziali (stessa logica di
+' NormalizzaCodiceConto) - da quando il matching usa MVSERIAL_K
+' (hallazgo 21/12/2026 su MVNUMDOC rinumerato alla conversione in
+' fattura), e MVSERIAL_K e' un campo "Carattere(10)" lato Infinity (a
+' differenza di MVNUMDOC, "Numerico"), per precauzione contro un
+' eventuale padding di zeri non ancora confermato in test reale.
 Private Function NormalizzaIdDocumento(ByVal s As String) As String
     Dim t As String
     t = Trim$(s)
     If Right$(t, 2) = ".0" Then
         t = Left$(t, Len(t) - 2)
+    End If
+    If SoloCifre(t) Then
+        Do While Len(t) > 1 And Left$(t, 1) = "0"
+            t = Mid$(t, 2)
+        Loop
     End If
     NormalizzaIdDocumento = t
 End Function
@@ -1585,7 +1597,7 @@ End Sub
 ' di consultazione, Analizza/Carica continuano a leggere solo le colonne
 ' 1-11.
 ' Corrispondenza campi Infinity -> colonne 1-11 di "Base Consolidata":
-'   Document id <- MVNUMDOC | Document date <- MVDATDOC
+'   Document id <- MVSERIAL_K (21/12/2026: prima MVNUMDOC, vedi nota sopra) | Document date <- MVDATDOC
 '   Document currency <- MVCODVAL | Total (excl. VAT) <- MVPREZZO
 '   Contact id/name/VAT <- risolti da MVCODCON via "Mappature"
 '   Trip name / Booking Nr. <- da MVDESART (vedi SpezzaDesart)
@@ -1596,6 +1608,30 @@ End Sub
 ' l'interrogazione documenti a Infinity e' fallita (errore registrato nel
 ' foglio "Log", tipo "Log Lettura Documenti") - "Base Consolidata" resta
 ' quella della corsa precedente in entrambi i casi.
+'
+' 21/12/2026 - BUG CRITICO TROVATO E RISOLTO (hallazgo utente): il
+' matching con Base TP usava MVNUMDOC come "Document id" - ma MVNUMDOC e'
+' il numero della PREFATTURA, che secondo il tracciato Zucchetti viene
+' RINUMERATO quando la prefattura si converte in fattura di vendita
+' definitiva ("la fattura generata da AHRW avra' comunque la sua
+' numerazione progressiva") - confermato anche visivamente dall'utente:
+' stessa prefattura di test vista come "4/TER" da convertita, poi come
+' "905/TS" (numero E serie diversi) una volta confermata in Infinity.
+' Risultato: dopo la conversione, "Aggiorna" non riconosceva piu' il
+' documento come gia' caricato (MVNUMDOC letto da Infinity non
+' corrispondeva piu' al Document id di Base TP), "Analizza" lo
+' ri-marcava come "Nuovo", e "Carica" avrebbe rimandato un Add_ con lo
+' stesso MVSERIAL_K originale - rischiando di toccare una fattura gia'
+' confermata/inviata al cliente, senza che l'utente se ne accorgesse.
+' Fix: il matching usa ora MVSERIAL_K (colonna 1, non MVNUMDOC colonna
+' 5) - e' la chiave esterna che SIAMO NOI a impostare in ogni
+' Add_ZSYS_DOCUMENTI (= Document id di TravelSpirit) e che, a differenza
+' di MVNUMDOC, deve restare stabile per tutta la vita del documento (e'
+' il meccanismo stesso con cui Zucchetti ci ha detto di fare "Update_":
+' rimandare Add_ con lo stesso MVSERIAL_K). Verificare pero' con un test
+' reale che MVSERIAL_K sopravviva intatto anche DOPO la conversione in
+' fattura definitiva (non solo da prefattura) - vedi stato in
+' hallazgos-desarrollo.md.
 Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) As Long
     If nRigheMappatura < 0 Then
         RicostruisciBaseConsolidataDaInfinity = -1
@@ -1623,7 +1659,10 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
 
     ' colonne fisse di arrDoc (stesso ordine di CampiTabularDocumenti in
     ' Modulo6_LecturaDocumenti.bas)
-    Const COLDOC_MVNUMDOC As Long = 5
+    ' 21/12/2026: COLDOC_MVSERIAL_K (chiave esterna stabile, impostata da
+    ' noi) sostituisce COLDOC_MVNUMDOC (rinumerato da Infinity alla
+    ' conversione in fattura definitiva) per il matching - vedi nota sopra.
+    Const COLDOC_MVSERIAL_K As Long = 1
     Const COLDOC_MVDATDOC As Long = 6
     Const COLDOC_MVCODCON As Long = 11
     Const COLDOC_MVCODVAL As Long = 13
@@ -1668,7 +1707,7 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
 
         Dim rigaArr(1 To COL_ULTIMO_CAMPO_INFINITY) As Variant
         Dim docId As String
-        docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC))))
+        docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVSERIAL_K))))
         rigaArr(1) = docId & "|" & contactIdChiave
         rigaArr(2) = docId
         rigaArr(3) = DataDocumentoConsolidata(arrDoc(rIn, COLDOC_MVDATDOC))

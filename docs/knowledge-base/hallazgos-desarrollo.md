@@ -467,3 +467,35 @@ En el Base TP real (verificado contra el workbook TEST), el orden físico es …
 
 ### Estado
 🟢 Código corregido y sincronizado en GitHub y OneDrive (mismo commit que el hallazgo #31/#32). 🟡 Pendiente de test real — este fix, el de MVCODCON (#31) y el de MVDESART/MVDESSUP (#32) conviene probarlos juntos en la misma tanda, ya que están en el mismo módulo.
+
+---
+
+## 34. BUG CRÍTICO: el matching de documentos usaba `MVNUMDOC` (renumerado al convertir a factura definitiva), no `MVSERIAL_K` (21/12/2026)
+
+**Tipo:** Hallazgo de usuario (pregunta sobre el proceso) + corrección aplicada. **Severidad alta** — afecta la detección de "ya cargado" para todo documento que administración confirme/convierta a factura definitiva.
+
+### Contexto
+El usuario preguntó: si el campo que usamos para hacer el match cambia completamente cuando la prefattura se convierte en factura, ¿cómo sabemos si el documento ya fue cargado? Pregunta disparada por las dos capturas de Infinity compartidas antes (hallazgo #32): la misma prefattura de prueba aparecía como `"4/TER"` antes de convertir y como `"905/TS"` ya convertida — **número y serie distintos**.
+
+### Causa raíz confirmada
+`RicostruisciBaseConsolidataDaInfinity` (la función de `Aggiorna` que reconstruye "Base Consolidata" leyendo documentos de Infinity) armaba la clave de matching contra Base TP usando `MVNUMDOC` (columna 5 de `CampiTabularDocumenti`):
+
+```vba
+Const COLDOC_MVNUMDOC As Long = 5
+docId = NormalizzaIdDocumento(Trim$(CStr(arrDoc(rIn, COLDOC_MVNUMDOC))))
+rigaArr(1) = docId & "|" & contactIdChiave   ' <- "Chiave" usada por Analizza
+```
+
+Pero `MVNUMDOC` es el número de la **prefattura**, y el tracciato de Zucchetti (`ZSYS_DOCUMENTI_TRACCIATO.txt`) aclara que *"la fattura generata da AHRW avrà comunque la sua numerazione progressiva"* — es decir, al confirmarse la factura definitiva, Infinity le asigna **otro número** (y otra serie, "TER" → "TS", confirmado visualmente por el usuario). A partir de ese momento, `Aggiorna` deja de encontrar ese documento con el `Document id` original de TravelSpirit → `Analizza` lo vuelve a marcar como **"Nuevo"** → `Carica` reenviaría un `Add_ZSYS_DOCUMENTI` con el `MVSERIAL_K` original, potencialmente modificando una factura **ya confirmada y entregada al cliente**, sin que nadie se dé cuenta.
+
+`MVSERIAL_K`, en cambio, es la clave que **nosotros mismos** informamos en cada `Add_ZSYS_DOCUMENTI` (= Document id de TravelSpirit) — es el mecanismo exacto que Zucchetti describió para hacer "Update_" (reenviar `Add_` con el mismo `MVSERIAL_K`), así que debe permanecer estable durante toda la vida del documento, factura definitiva incluida. Ya se estaba leyendo de Infinity (columna 1 de `CampiTabularDocumenti`), pero no se usaba para el matching.
+
+### Corrección aplicada (`Module1.bas`, función `RicostruisciBaseConsolidataDaInfinity`)
+- `COLDOC_MVNUMDOC` (columna 5) reemplazada por `COLDOC_MVSERIAL_K` (columna 1) como fuente del `docId` de matching.
+- `NormalizzaIdDocumento` reforzada: además de quitar el sufijo `".0"` (fix 15/12/2026), ahora también quita ceros iniciales (misma lógica que `NormalizzaCodiceConto`) — precaución porque `MVSERIAL_K` es un campo `Carattere(10)` del lado de Infinity (a diferencia de `MVNUMDOC`, que es `Numerico`), y no está confirmado todavía si Infinity lo devuelve con padding de ceros.
+
+### Qué falta — verificación pendiente, importante
+**No confirmado todavía si `MVSERIAL_K` sobrevive intacto después de la conversión a factura definitiva** (no solo mientras es prefattura). Paso de verificación propuesto: consultar vía `Modulo6_LecturaDocumenti.bas` (o directamente en Infinity) el `MVSERIAL_K` del documento ya convertido "905/TS" (ASI Reisen, hallazgo #32) y confirmar que coincide con el Document id original de TravelSpirit de esa prefattura. Si no coincide, el problema es más profundo y hay que replantear cómo matchear documentos ya facturados definitivamente — posiblemente consultando a Zucchetti directamente.
+
+### Estado
+🟢 Código corregido y sincronizado en GitHub y OneDrive. 🔴 **Pendiente de verificación crítica antes de confiar en el fix**: confirmar que `MVSERIAL_K` no cambia tras la conversión a factura definitiva. 🟡 Pendiente de test real end-to-end junto con los hallazgos #31/#32/#33 (mismo módulo).
