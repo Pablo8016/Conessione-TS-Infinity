@@ -673,3 +673,13 @@ Confirmado además en `Modulo3_NuoveAziende.bas` (`XmlAddPersona`): el código m
 **Fix aplicado (autorizado por el usuario, 23/12/2026):** invertir el orden de lectura en ambas funciones — primero COFISCALCODE (columna 6), y solo si está vacía, COIVA (columna 5). Aplicado en `src/Module1.bas` (líneas ~1330 y ~1484), copiado a OneDrive `00 - Doc tecnica\Module1.bas`. Pendiente de verificación en el archivo real (próxima corrida Aggiorna→Analizza) y de autorización explícita del usuario para commit/push a GitHub.
 
 **Nota:** esta solución asume que los Codice Fiscale reales (persone italianas) no sufren la misma truncación en COFISCALCODE — no verificado directamente en esta sesión, a confirmar con la próxima prueba.
+
+## Hallazgo #45 (23/12/2026) — Rapporto creado con éxito en Infinity pero ausente de la query de lectura durante >2 horas (posible lag de sincronización, misma familia que el caso CONTI del 14/12)
+
+**Caso concreto:** Contact id TravelSpirit `57649` (Anna Armstrong). `Add_ZSYS_PERSONE` (14:31:49) y `Add_ZSYS_RAPPORTI` (14:32:25) del 23/12/2026 — ambos **"finished", sin errores**, con códigos internos nuevos y distintos: `COCOMPANYID=000000000005601`, `ANCODICE=000000000002669`. Confirmado visualmente en la interfaz de Infinity (pantalla "Visualizza Persona", código 5601, Codice fiscale "GB57649", Partita Iva "57649" — el mismo truncamiento del hallazgo #44 también visible aquí).
+
+**Problema:** el rapporto `ANCODICE=2669` **no aparece en ningún momento** en la consulta de lectura `zsys_qelenco_clienti_webservices_TabularQuery` que alimenta "Mappature", a pesar de que los 17 Personas creadas en el mismo lote (ANCODICE 2670-2686) sí aparecen correctamente. Confirmado ausente en **4 "Aggiorna" sucesivos** corridos entre las 14:33 y las 16:48 (más de 2 horas), con el conteo total de filas siempre estable en 2672 (no vuelve a aparecer, no se pierde ninguna otra).
+
+**Hipótesis (no confirmada con Zucchetti):** mismo tipo de retraso/lag de sincronización entre tablas internas de Infinity ya reportado el 14/12/2026 para `MVCODCON`/tabla `CONTI` (ver sesión 14/12/2026 en `stato di avanzamento e prossimi passi.md`), pero esta vez afectando directamente la consulta de lectura de anagrafica/rapporto, y con una duración mucho mayor (horas, no minutos).
+
+**Estado:** PENDIENTE — no se generó ningún cambio de código (no es un problema resoluble del lado VBA). A evaluar: reportar a Zucchetti como nuevo caso concreto en el mismo hilo de los bloqueantes del 14/12, o esperar y reintentar "Aggiorna" más tarde para ver si el rapporto aparece espontáneamente. Decisión pendiente del usuario.
