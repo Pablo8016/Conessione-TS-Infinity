@@ -1,3 +1,4 @@
+Attribute VB_Name = "Modulo1"
 Option Explicit
 
 ' =====================================================================
@@ -706,8 +707,8 @@ Sub Analizza()
         Next r
     End If
 
-    Dim dizPerVat As Object
-    CaricaMappature dizPerVat
+    Dim dizPerVat As Object, dizPerNota As Object
+    CaricaMappature dizPerVat, dizPerNota
 
     Dim i As Long, rCo As Long
     Dim nNuovi As Long, nMod As Long
@@ -790,7 +791,7 @@ Sub Analizza()
             Dim vatRiga As String
             Dim infoRiga As Variant, trovataRiga As Boolean
             If colVat_TP > 0 Then vatRiga = Trim$(CStr(arrTP(idxNuovi(r), colVat_TP))) Else vatRiga = ""
-            trovataRiga = TrovaMappatura(vatRiga, dizPerVat, infoRiga)
+            trovataRiga = TrovaMappatura(vatRiga, dizPerVat, infoRiga, dizPerNota, CStr(LeggiArr(arrTP, idxNuovi(r), colKey2_TP)))
             If trovataRiga Then
                 arrOutNuovi(r, COL_CODICE_IVA_NUOVI) = infoRiga(1)
             Else
@@ -1107,8 +1108,8 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         Exit Function
     End If
 
-    Dim dizPerVat As Object
-    CaricaMappature dizPerVat
+    Dim dizPerVat As Object, dizPerNota As Object
+    CaricaMappature dizPerVat, dizPerNota
 
     Dim dizPendenti As Object
     Set dizPendenti = CreateObject("Scripting.Dictionary")
@@ -1131,7 +1132,7 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         contactId = Trim$(CStr(arrTP(r, colContactId)))
         If Len(contactId) > 0 Then
             If colVat > 0 Then vat = Trim$(CStr(arrTP(r, colVat))) Else vat = ""
-            giaMappata = TrovaMappatura(vat, dizPerVat, infoTrovata)
+            giaMappata = TrovaMappatura(vat, dizPerVat, infoTrovata, dizPerNota, contactId)
             chiave = LCase$(contactId)
             If Not giaMappata And Not dizPendenti.Exists(chiave) Then
                 dizPendenti.Add chiave, True
@@ -1311,8 +1312,9 @@ End Function
 ' una sola forma de validar si una empresa/persona ya existe. AN__NOTE
 ' sigue escribiendose al dar de alta (Modulo3_NuoveAziende.bas), solo
 ' deja de LEERSE para matching en todo el proyecto.
-Private Sub CaricaMappature(ByRef dizPerVat As Object)
+Private Sub CaricaMappature(ByRef dizPerVat As Object, ByRef dizPerNota As Object)
     Set dizPerVat = CreateObject("Scripting.Dictionary")
+    Set dizPerNota = CreateObject("Scripting.Dictionary")
     Dim lastRow As Long
     lastRow = UltimaRiga(Foglio6)
     If lastRow < 2 Then Exit Sub
@@ -1325,10 +1327,14 @@ Private Sub CaricaMappature(ByRef dizPerVat As Object)
         ' info = Array(codCliente=ANCODICE, codIva, conto, codPag)
         info = Array(Trim$(CStr(arr(r, 10))), Trim$(CStr(arr(r, 13))), Trim$(CStr(arr(r, 15))), Trim$(CStr(arr(r, 14))))
 
-        ' VAT: COIVA, con fallback su COFISCALCODE se vuota (es. Persone
-        ' senza Partita IVA ma con Codice Fiscale).
-        vatRiga = Trim$(CStr(arr(r, 5)))
-        If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
+        ' VAT: COFISCALCODE, con fallback su COIVA se vuota.
+        ' 23/12/2026 (hallazgo #44): invertito l'ordine di lettura.
+        ' COFISCALCODE e' piu' affidabile perche' Infinity tronca COIVA
+        ' ai soli caratteri numerici (es. convenzione hallazgo #41
+        ' "<paese><Contact id>" tipo "GB57649" diventa "57649" in COIVA,
+        ' ma resta intatto "GB57649" in COFISCALCODE).
+        vatRiga = Trim$(CStr(arr(r, 6)))
+        If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 5)))
         If Len(vatRiga) > 0 Then
             Dim kVat As String
             ' 22/12/2026 (hallazgo #42): la chiave DEVE passare per
@@ -1342,8 +1348,45 @@ Private Sub CaricaMappature(ByRef dizPerVat As Object)
             kVat = LCase$(NormalizzaPartitaIva(vatRiga))
             If Len(kVat) > 0 And Not dizPerVat.Exists(kVat) Then dizPerVat.Add kVat, info
         End If
+
+        ' 23/12/2026 (hallazgo #43): indice ausiliario per Contact id,
+        ' estratto da AN__NOTE (colonna 12, formato "TravelSpirit: <Contact
+        ' id>", scritto all'alta - vedi Modulo3_NuoveAziende.bas). Usato da
+        ' TrovaMappatura SOLO come fallback quando "Contact VAT number" di
+        ' Base TP e' vuoto: il VAT resta l'unico criterio quando e'
+        ' valorizzato (regola del hallazgo #38 invariata in quel caso).
+        Dim contactIdRiga As String
+        contactIdRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
+        If Len(contactIdRiga) > 0 Then
+            Dim kId As String
+            kId = LCase$(contactIdRiga)
+            If Not dizPerNota.Exists(kId) Then dizPerNota.Add kId, info
+        End If
     Next r
 End Sub
+
+' Estrae il Contact id TravelSpirit dal campo AN__NOTE di un rapporto,
+' formato "TravelSpirit: <Contact id>" (vedi PREFISSO_NOTA in
+' Modulo3_NuoveAziende.bas - tenere i due allineati se il formato cambia).
+' Ritorna "" se la nota non corrisponde al formato (vuota, o valorizzata
+' manualmente con un altro contenuto). Reintrodotta il 23/12/2026
+' (hallazgo #43) come fallback LIMITATO di TrovaMappatura per quando
+' "Contact VAT number" e' vuoto - NON sostituisce il VAT come criterio
+' primario di matching (decisione del hallazgo #38, invariata).
+Private Function EstraiContactIdDaNota(ByVal nota As String) As String
+    Const PREFISSO As String = "TravelSpirit:"
+    Dim s As String
+    s = Trim$(nota)
+    If Len(s) = 0 Then
+        EstraiContactIdDaNota = ""
+        Exit Function
+    End If
+    If LCase$(Left$(s, Len(PREFISSO))) = LCase$(PREFISSO) Then
+        EstraiContactIdDaNota = Trim$(Mid$(s, Len(PREFISSO) + 1))
+    Else
+        EstraiContactIdDaNota = ""
+    End If
+End Function
 
 ' Richiamata da Aggiorna (e, dal 14/12/2026, anche da
 ' Modulo3_NuoveAziende.bas/CaricaNuoveAziende subito dopo un caricamento
@@ -1443,13 +1486,25 @@ Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
             End If
 
             Dim vatRiga As String
-            vatRiga = Trim$(CStr(arr(r, 5)))
-            If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
+            ' 23/12/2026 (hallazgo #44): COFISCALCODE prima di COIVA (vedi
+            ' nota in CaricaMappaturaPerCodice per il motivo).
+            vatRiga = Trim$(CStr(arr(r, 6)))
+            If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 5)))
+
+            ' 23/12/2026 (hallazgo #43): Contact id estratto da AN__NOTE
+            ' (colonna 12) della stessa riga - usato da
+            ' RicostruisciBaseConsolidataDaInfinity SOLO quando vatRiga e'
+            ' vuoto (nessuna Partita IVA/Codice Fiscale per questo
+            ' rapporto): in quel caso il ponte VAT verso "Base TP" non e'
+            ' possibile, e AN__NOTE resta l'unico dato che collega questo
+            ' ANCODICE al Contact id TravelSpirit.
+            Dim contactIdNotaRiga As String
+            contactIdNotaRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
 
             Dim kCodice As String
             kCodice = LCase$(NormalizzaCodiceConto(codiceRiga))
             If Not dizPerCodice.Exists(kCodice) Then
-                dizPerCodice.Add kCodice, Array(nomeRiga, vatRiga)
+                dizPerCodice.Add kCodice, Array(nomeRiga, vatRiga, contactIdNotaRiga)
             End If
         End If
     Next r
@@ -1802,6 +1857,22 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
                         contactId = CStr(dizVatContactId(kVatDoc))
                         trovato = True
                     End If
+                Else
+                    ' 23/12/2026 (hallazgo #43): "Contact VAT number" vuoto
+                    ' per questo rapporto (tipico di una Persona in
+                    ' compra diretta senza VAT/CF reale) - il ponte VAT
+                    ' non e' possibile, si usa come fallback il Contact
+                    ' id estratto da AN__NOTE nella stessa riga di
+                    ' "Mappature" (vedi CaricaMappaturaPerCodice). Se
+                    ' contactVat E' valorizzato ma non si trova in Base
+                    ' TP, NON si ricade su AN__NOTE: resta "non risolto",
+                    ' invariato rispetto al hallazgo #38.
+                    Dim contactIdNota As String
+                    contactIdNota = CStr(infoCliente(2))
+                    If Len(contactIdNota) > 0 Then
+                        contactId = contactIdNota
+                        trovato = True
+                    End If
                 End If
             End If
         End If
@@ -1959,21 +2030,34 @@ End Function
 ' Contact id. Decision del usuario: desde que "Contact VAT number" en
 ' Base TP dejo de ser un placeholder vacio (hallazgo #36), esta es la
 ' unica fuente de verdad para decidir si una empresa/persona ya existe.
-Private Function TrovaMappatura(vat As String, dizPerVat As Object, ByRef infoOut As Variant) As Boolean
+Private Function TrovaMappatura(vat As String, dizPerVat As Object, ByRef infoOut As Variant, Optional dizPerNota As Object, Optional contactId As String = "") As Boolean
     Dim vatTrim As String
     vatTrim = NormalizzaPartitaIva(vat)
-    If Len(vatTrim) = 0 Then
-        TrovaMappatura = False
-        Exit Function
+    If Len(vatTrim) > 0 Then
+        Dim kVat As String
+        kVat = LCase$(vatTrim)
+        If dizPerVat.Exists(kVat) Then
+            infoOut = dizPerVat(kVat)
+            TrovaMappatura = True
+            Exit Function
+        End If
     End If
-    Dim kVat As String
-    kVat = LCase$(vatTrim)
-    If dizPerVat.Exists(kVat) Then
-        infoOut = dizPerVat(kVat)
-        TrovaMappatura = True
-    Else
-        TrovaMappatura = False
+
+    ' 23/12/2026 (hallazgo #43): fallback SOLO quando "Contact VAT number"
+    ' di Base TP e' vuoto (vatTrim = ""). Se il VAT e' valorizzato ma non
+    ' trovato in Mappature, NON si tenta AN__NOTE: resta "non mappato",
+    ' esattamente come deciso nel hallazgo #38.
+    If Len(vatTrim) = 0 And Not dizPerNota Is Nothing And Len(Trim$(contactId)) > 0 Then
+        Dim kId As String
+        kId = LCase$(Trim$(contactId))
+        If dizPerNota.Exists(kId) Then
+            infoOut = dizPerNota(kId)
+            TrovaMappatura = True
+            Exit Function
+        End If
     End If
+
+    TrovaMappatura = False
 End Function
 
 ' Ritorna True se la mappatura ha il codice obbligatorio per generare il
@@ -2045,8 +2129,8 @@ Sub Carica()
     ' Gli incassi (ZSYS_INCASSI) NON si generano da qui: amministrazione
     ' li gestisce con un flusso di lavoro separato.
 
-    Dim dizPerVat As Object
-    CaricaMappature dizPerVat
+    Dim dizPerVat As Object, dizPerNota As Object
+    CaricaMappature dizPerVat, dizPerNota
 
     Dim nDocumenti As Long
     Dim nSaltatiNuovi As Long, nSaltatiMod As Long
@@ -2065,7 +2149,7 @@ Sub Carica()
                 Dim infoNuovo As Variant, trovatoNuovo As Boolean
                 contactIdNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, KEY_HEADER_CLIENTE))
                 vatNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, HEADER_CONTACT_VAT))
-                trovatoNuovo = TrovaMappatura(vatNuovo, dizPerVat, infoNuovo)
+                trovatoNuovo = TrovaMappatura(vatNuovo, dizPerVat, infoNuovo, dizPerNota, contactIdNuovo)
                 If trovatoNuovo Then infoNuovo = ApplicaDefaultMappatura(infoNuovo)
 
                 Dim codIvaDocNuovo As String
@@ -2100,7 +2184,7 @@ Sub Carica()
                     Dim infoMod As Variant, trovatoMod As Boolean
                     contactIdMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, KEY_HEADER_CLIENTE))
                     vatMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, HEADER_CONTACT_VAT))
-                    trovatoMod = TrovaMappatura(vatMod, dizPerVat, infoMod)
+                    trovatoMod = TrovaMappatura(vatMod, dizPerVat, infoMod, dizPerNota, contactIdMod)
                     If trovatoMod Then infoMod = ApplicaDefaultMappatura(infoMod)
 
                     Dim codIvaDocMod As String

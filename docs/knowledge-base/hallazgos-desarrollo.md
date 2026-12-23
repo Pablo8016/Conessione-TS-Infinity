@@ -638,3 +638,38 @@ La sesión del 22/12/2026 quedó suspendida porque, tras aplicar el fix, Angela 
 
 ### Estado
 🟢 **CERRADO.** El fix de código es correcto y está confirmado funcionando end-to-end para los 3 casos. La corrida de las 12:08 que aún mostraba el síntoma fue una anomalía puntual de esa única ejecución (posible condición de timing entre el refresh de Mappature y la lectura de Analizza en esa corrida específica) — no reproducible, no bloqueante, sin evidencia de un bug de código residual. **Regla permanente reconfirmada:** nunca reintroducir `AN__NOTE` como mecanismo de matching (rechazo explícito del usuario); nunca hacer push/commit/merge en GitHub sin autorización expresa.
+
+## 43. BUG CRÍTICO — documentos ya cargados en Infinity vuelven a proponerse como "nuevos" tras un "Aggiorna" (23/12/2026)
+
+**Tipo:** Bug de código, severidad alta — mismo origen que el hallazgo #38, afecta a cualquier cliente sin VAT/Codice Fiscale real (el caso más común para Personas en compra directa).
+
+### Contexto
+El usuario dio de alta 11 Personas en compra directa y cargó sus documentos en Infinity sin errores. Al volver a ejecutar "Aggiorna"+"Analizza" sobre el mismo rango de fechas, el mismo lote de documentos volvió a proponerse como "nuevo" en "Base Nuovi".
+
+### Causa raíz
+El hallazgo #38 (22/12/2026) eliminó por completo la lectura de `AN__NOTE`, dejando como única vía para resolver el Contact id de un documento ya existente en Infinity la cadena de dos saltos `MVCODCON -> (Mappature) -> VAT -> (Base TP) -> Contact id` (`CaricaMappaturaPerCodice`/`CaricaIndiceVatContactIdBaseTP`/`RicostruisciBaseConsolidataDaInfinity`). Esta cadena se rompe siempre que el cliente no tenga VAT/CF real (Personas en compra directa sin código fiscal): confirmado en el log real de la corrida, *"13938 documenti ricevuti da Infinity, 66 scritti in 'Base Consolidata' (4 con Contact id risolto, 62 con MVCODCON non mappato/VAT non risolto in Base TP)"*. El documento queda con un Contact id de fallback (`?MVCODCON`), cuya "Chiave" nunca coincide con la calculada desde Base TP, así que `Analizza` lo propone como nuevo en cada ciclo, indefinidamente.
+
+### Fix (decidido explícitamente con el usuario — uso LIMITADO de AN__NOTE, no un regreso al pre-#38)
+El VAT sigue siendo siempre el criterio primario de matching, tanto para decidir si una empresa/persona ya existe (`TrovaMappatura`/`CaricaMappature`, usadas por `AggiornaNuoveAziende`/`Analizza`/`Carica`) como para resolver el Contact id de un documento ya cargado (`CaricaMappaturaPerCodice`, usada por `RicostruisciBaseConsolidataDaInfinity`). **Solo cuando el VAT de esa fila está vacío**, se intenta como fallback el Contact id extraído de `AN__NOTE` en la misma fila de "Mappature" (`EstraiContactIdDaNota`, reintroducida). Si el VAT está valorizado pero no se encuentra, NO se recae en AN__NOTE: queda "no mapeado", igual que decidió el hallazgo #38.
+
+### Implementación (`Module1.bas`)
+- `CaricaMappature` construye ahora también un índice `dizPerNota` (Contact id -> datos de mapeo, extraído de AN__NOTE).
+- `TrovaMappatura` acepta parámetros opcionales `dizPerNota`/`contactId`; solo los usa cuando el VAT normalizado está vacío.
+- `CaricaMappaturaPerCodice` incluye ahora también el Contact id extraído de AN__NOTE en su `info`.
+- `RicostruisciBaseConsolidataDaInfinity` usa ese Contact id como fallback cuando el VAT del rapporto (no del documento) está vacío.
+- Las 4 llamadas existentes a `TrovaMappatura`/`CaricaMappature` (en `Analizza`, `AggiornaNuoveAziende` y `Carica`) se actualizaron para pasar el nuevo índice/Contact id.
+
+### Estado
+🟡 **Código corregido y sincronizado en OneDrive (`00 - Doc tecnica\Module1.bas`) y en este repositorio (`src/Module1.bas`). Pendiente: confirmación del usuario tras reimportar el módulo y volver a correr `Aggiorna`/`Analizza` sobre el mismo caso real. Pendiente también el push/commit de este cambio a GitHub — requiere autorización expresa del usuario (regla permanente).**
+
+## Hallazgo #44 (23/12/2026) — Fallback de hallazgo #43 fallaba por orden de lectura COIVA/COFISCALCODE
+
+**Contexto:** tras una prueba limpia (16/08/2026, 18 Personas nuevas, 0 colisiones de convergencia COCOMPANYID), el fallback AN__NOTE del hallazgo #43 solo resolvió 3 de 18 documentos cargados.
+
+**Causa confirmada:** `CaricaMappaturaPerCodice` y `CaricaMappature` leían `vatRiga` primero desde la columna COIVA (Partita IVA) de "Mappature", con fallback a COFISCALCODE solo si COIVA estaba vacía. Para las Personas extranjeras dadas de alta bajo la convención del hallazgo #41 (`<país><Contact id>`, ej. "GB57649"), Infinity trunca COIVA a solo los caracteres numéricos al guardar (queda "57649"), mientras que COFISCALCODE conserva el valor completo ("GB57649"). Como resultado, `vatRiga` (leída de COIVA) NO quedaba vacía — quedaba con basura numérica — y por lo tanto `RicostruisciBaseConsolidataDaInfinity` nunca entraba en la rama del fallback AN__NOTE (gateada por `Len(contactVat) = 0`), sino que intentaba (y fallaba) el cruce contra "Contact VAT number" de Base TP.
+
+Confirmado además en `Modulo3_NuoveAziende.bas` (`XmlAddPersona`): el código manda el MISMO valor completo (con prefijo de país) tanto a COFISCALCODE como a COIVA al dar de alta — la truncación ocurre del lado de Infinity al guardar, no en nuestro envío.
+
+**Fix aplicado (autorizado por el usuario, 23/12/2026):** invertir el orden de lectura en ambas funciones — primero COFISCALCODE (columna 6), y solo si está vacía, COIVA (columna 5). Aplicado en `src/Module1.bas` (líneas ~1330 y ~1484), copiado a OneDrive `00 - Doc tecnica\Module1.bas`. Pendiente de verificación en el archivo real (próxima corrida Aggiorna→Analizza) y de autorización explícita del usuario para commit/push a GitHub.
+
+**Nota:** esta solución asume que los Codice Fiscale reales (persone italianas) no sufren la misma truncación en COFISCALCODE — no verificado directamente en esta sesión, a confirmar con la próxima prueba.
