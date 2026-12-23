@@ -26,11 +26,19 @@ Option Explicit
 '
 ' Il Codice IVA e' un campo A LIVELLO DI DOCUMENTO (colonna aggiunta a
 ' mano in Base Nuovi/Modifiche/Consolidata), non piu' solo dell'azienda.
-' Il Contact id del cliente si risolve SEMPRE tramite il campo AN__NOTE
-' del rapporto in Infinity (formato "TravelSpirit: <Contact id>"), sia
-' per Aziende sia per Persone - vedi CaricaMappature/CaricaMappaturaPerCodice.
-' Se un documento non risolve (AN__NOTE non ancora valorizzato sul
-' rapporto), "Base Consolidata" lo scrive comunque, con un Contact id di
+' 22/12/2026 (hallazgo #38): il matching aziende/persone e documenti si
+' basa UNICAMENTE sul Contact VAT number (Base TP) confrontato con
+' COIVA/COFISCALCODE (Mappature), normalizzato con NormalizzaPartitaIva -
+' vedi TrovaMappatura/CaricaMappature. AN__NOTE (formato "TravelSpirit:
+' <Contact id>") NON si legge piu' da nessuna parte per matching - resta
+' solo come campo scritto da Modulo3_NuoveAziende.bas al momento
+' dell'onboarding, senza alcun consumo funzionale. Per risolvere il
+' Contact id di un documento gia' presente in Infinity (MVCODCON),
+' "Base Consolidata" passa dal VAT del cliente (via Mappature) e lo
+' cerca in Base TP (CaricaIndiceVatContactIdBaseTP) - vedi
+' RicostruisciBaseConsolidataDaInfinity/CaricaMappaturaPerCodice. Se un
+' documento non risolve (VAT vuoto in Mappature, o non trovato in Base
+' TP), "Base Consolidata" lo scrive comunque, con un Contact id di
 ' fallback "?" & MVCODCON, cosi' resta visibile per indagare.
 '
 ' "Base Consolidata" porta, oltre alle 9 colonne equivalenti a Base TP +
@@ -345,6 +353,7 @@ Private Const HEADER_ADDRESS As String = "Address"
 Private Const HEADER_CAP As String = "CAP"
 Private Const SALES_TYPE_AGENCIA As String = "agencia"
 Private Const SALES_TYPE_DIRECTA As String = "directa"
+Private Const CODICE_PAESE_ITALIA_NA As String = "IT"   ' stesso valore di CODICE_PAESE_ITALIA in Modulo3_NuoveAziende.bas (costanti Private separate, stesso modulo logico)
 
 ' Prefisso del codice esterno TravelSpirit -> Infinity, usato per
 ' COCOMPANYID_K/ANCODICE_K/ANCOMPANYID in Modulo3_NuoveAziende.bas e, dal
@@ -623,8 +632,7 @@ Sub Analizza()
         Exit Sub
     End If
 
-    Dim colContactId_TP As Long, colVat_TP As Long
-    colContactId_TP = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
+    Dim colVat_TP As Long
     colVat_TP = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
 
     Dim lastRowTP As Long
@@ -698,8 +706,8 @@ Sub Analizza()
         Next r
     End If
 
-    Dim dizPerId As Object, dizPerVat As Object
-    CaricaMappature dizPerId, dizPerVat
+    Dim dizPerVat As Object
+    CaricaMappature dizPerVat
 
     Dim i As Long, rCo As Long
     Dim nNuovi As Long, nMod As Long
@@ -779,11 +787,10 @@ Sub Analizza()
                 End If
             Next i
 
-            Dim contactIdRiga As String, vatRiga As String
+            Dim vatRiga As String
             Dim infoRiga As Variant, trovataRiga As Boolean
-            contactIdRiga = Trim$(CStr(arrTP(idxNuovi(r), colContactId_TP)))
             If colVat_TP > 0 Then vatRiga = Trim$(CStr(arrTP(idxNuovi(r), colVat_TP))) Else vatRiga = ""
-            trovataRiga = TrovaMappatura(contactIdRiga, vatRiga, dizPerId, dizPerVat, infoRiga)
+            trovataRiga = TrovaMappatura(vatRiga, dizPerVat, infoRiga)
             If trovataRiga Then
                 arrOutNuovi(r, COL_CODICE_IVA_NUOVI) = infoRiga(1)
             Else
@@ -1100,8 +1107,8 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         Exit Function
     End If
 
-    Dim dizPerId As Object, dizPerVat As Object
-    CaricaMappature dizPerId, dizPerVat
+    Dim dizPerVat As Object
+    CaricaMappature dizPerVat
 
     Dim dizPendenti As Object
     Set dizPendenti = CreateObject("Scripting.Dictionary")
@@ -1124,7 +1131,7 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
         contactId = Trim$(CStr(arrTP(r, colContactId)))
         If Len(contactId) > 0 Then
             If colVat > 0 Then vat = Trim$(CStr(arrTP(r, colVat))) Else vat = ""
-            giaMappata = TrovaMappatura(contactId, vat, dizPerId, dizPerVat, infoTrovata)
+            giaMappata = TrovaMappatura(vat, dizPerVat, infoTrovata)
             chiave = LCase$(contactId)
             If Not giaMappata And Not dizPendenti.Exists(chiave) Then
                 dizPendenti.Add chiave, True
@@ -1216,6 +1223,23 @@ Private Function AggiornaNuoveAziende(arrTP As Variant, nRigheTP As Long) As Lon
             statoN = "ATTENZIONE: 'Sales type' mancante o non riconosciuto (""" & salesTypeN & """) - Tipo dedotto dal VAT, verificare a mano."
         End If
 
+        ' 22/12/2026 (hallazgo #41): una Persona in compra DIRETTA
+        ' straniera (paese <> IT) senza "Contact VAT number" valorizzato
+        ' NON ha una vera Partita IVA/Codice Fiscale italiano - e' la
+        ' norma per un privato estero. Confermato con l'utente che
+        ' Infinity usa gia' da tempo, per questi stessi clienti, un
+        ' "VAT" fittizio con lo stesso schema "<paese><identificativo>"
+        ' (es. "CH1103", "AUS04326" - solo che li' l'identificativo e' un
+        ' contatore interno di Infinity, non il Contact id di
+        ' TravelSpirit) come codice placeholder univoco in COIVA/
+        ' COFISCALCODE. Per coerenza con quella convenzione gia' in uso,
+        ' si compila automaticamente lo stesso schema con il Contact id
+        ' di TravelSpirit quando manca il VAT: "<paese><Contact id>" (es.
+        ' "US14476"). Non sovrascrive mai un VAT reale gia' presente.
+        If salesTypeN = SALES_TYPE_DIRECTA And UCase$(Trim$(paeseN)) <> CODICE_PAESE_ITALIA_NA And Len(Trim$(vatN)) = 0 Then
+            vatN = UCase$(Trim$(paeseN)) & contactIdN
+        End If
+
         wsNuove.Cells(rigaScrittura, 6).NumberFormat = "@"
         wsNuove.Cells(rigaScrittura, 7).NumberFormat = "@"
         wsNuove.Cells(rigaScrittura, 10).NumberFormat = "@"
@@ -1270,15 +1294,24 @@ End Function
 '      dal 14/12/2026 NON si usa piu' per MVCODCON nei documenti, vedi
 '      nota in testa al modulo e XmlAddDocumento)
 '   11 ANDESCRI
-'   12 AN__NOTE (nota "TravelSpirit: <Contact id>" - UNICO campo usato per
-'      risolvere il Contact id, sia Aziende sia Persone)
+'   12 AN__NOTE (nota "TravelSpirit: <Contact id>" - scritta da
+'      Modulo3_NuoveAziende.bas al momento dell'onboarding; dal 22/12/2026
+'      (hallazgo #38) NON si legge piu' da nessuna parte per matching, ne'
+'      per aziende/persone ne' per documenti - vedi CaricaMappature/
+'      CaricaMappaturaPerCodice/CaricaIndiceVatContactIdBaseTP, tutte
+'      basate solo su COIVA/COFISCALCODE)
 '   13 Codice IVA (ANCODIVA)  14 Codice Pagamento (ANCODPAG)
 '   15 Conto Contabile Ricavo (MVCONTRO)
 ' Questi ultimi 3 sono pubblicati direttamente da Infinity: se un
 ' rapporto non ha un valore, la cella resta vuota (si corregge
 ' direttamente in Infinity, non qui).
-Private Sub CaricaMappature(ByRef dizPerId As Object, ByRef dizPerVat As Object)
-    Set dizPerId = CreateObject("Scripting.Dictionary")
+' 22/12/2026 (hallazgo #38): UNICA via de matching = Contact VAT number
+' (Base TP) contra COIVA/COFISCALCODE (Mappature). Se elimina el
+' diccionario por Contact id/AN__NOTE (dizPerId) - decision del usuario:
+' una sola forma de validar si una empresa/persona ya existe. AN__NOTE
+' sigue escribiendose al dar de alta (Modulo3_NuoveAziende.bas), solo
+' deja de LEERSE para matching en todo el proyecto.
+Private Sub CaricaMappature(ByRef dizPerVat As Object)
     Set dizPerVat = CreateObject("Scripting.Dictionary")
     Dim lastRow As Long
     lastRow = UltimaRiga(Foglio6)
@@ -1286,18 +1319,11 @@ Private Sub CaricaMappature(ByRef dizPerId As Object, ByRef dizPerVat As Object)
     Dim arr As Variant
     arr = Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(lastRow, 15)).Value
     Dim r As Long
-    Dim contactIdRiga As String, vatRiga As String
+    Dim vatRiga As String
     Dim info As Variant
     For r = 1 To UBound(arr, 1)
         ' info = Array(codCliente=ANCODICE, codIva, conto, codPag)
         info = Array(Trim$(CStr(arr(r, 10))), Trim$(CStr(arr(r, 13))), Trim$(CStr(arr(r, 15))), Trim$(CStr(arr(r, 14))))
-
-        contactIdRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
-        If Len(contactIdRiga) > 0 Then
-            Dim kId As String
-            kId = LCase$(contactIdRiga)
-            If Not dizPerId.Exists(kId) Then dizPerId.Add kId, info
-        End If
 
         ' VAT: COIVA, con fallback su COFISCALCODE se vuota (es. Persone
         ' senza Partita IVA ma con Codice Fiscale).
@@ -1305,32 +1331,19 @@ Private Sub CaricaMappature(ByRef dizPerId As Object, ByRef dizPerVat As Object)
         If Len(vatRiga) = 0 Then vatRiga = Trim$(CStr(arr(r, 6)))
         If Len(vatRiga) > 0 Then
             Dim kVat As String
-            kVat = LCase$(vatRiga)
-            If Not dizPerVat.Exists(kVat) Then dizPerVat.Add kVat, info
+            ' 22/12/2026 (hallazgo #42): la chiave DEVE passare per
+            ' NormalizzaPartitaIva, esattamente come fa TrovaMappatura sul
+            ' valore cercato - altrimenti un Codice Fiscale italiano reale
+            ' (es. "PRBNGL59A43B662Q", che NormalizzaPartitaIva riduce a
+            ' "59A43B662Q" togliendo il prefisso di lettere) non puo' MAI
+            ' corrispondere alla chiave qui, che restava il valore intero
+            ' non normalizzato. Stesso problema per il nuovo VAT fittizio
+            ' "<paese><Contact id>" (es. "US14476" -> normalizzato "14476").
+            kVat = LCase$(NormalizzaPartitaIva(vatRiga))
+            If Len(kVat) > 0 And Not dizPerVat.Exists(kVat) Then dizPerVat.Add kVat, info
         End If
     Next r
 End Sub
-
-' Estrae il Contact id TravelSpirit dal campo AN__NOTE di un rapporto,
-' formato "TravelSpirit: <Contact id>" (vedi PREFISSO_NOTA in
-' Modulo3_NuoveAziende.bas - tenere i due allineati se il formato cambia).
-' Ritorna "" se la nota non corrisponde al formato (vuota, o valorizzata
-' manualmente con un altro contenuto) - la riga semplicemente non
-' partecipa al matching per Contact id (puo' ancora farlo per VAT number).
-Private Function EstraiContactIdDaNota(ByVal nota As String) As String
-    Const PREFISSO As String = "TravelSpirit:"
-    Dim s As String
-    s = Trim$(nota)
-    If Len(s) = 0 Then
-        EstraiContactIdDaNota = ""
-        Exit Function
-    End If
-    If LCase$(Left$(s, Len(PREFISSO))) = LCase$(PREFISSO) Then
-        EstraiContactIdDaNota = Trim$(Mid$(s, Len(PREFISSO) + 1))
-    Else
-        EstraiContactIdDaNota = ""
-    End If
-End Function
 
 ' Richiamata da Aggiorna (e, dal 14/12/2026, anche da
 ' Modulo3_NuoveAziende.bas/CaricaNuoveAziende subito dopo un caricamento
@@ -1373,6 +1386,24 @@ Public Function AggiornaMappatureDaInfinity() As Long
 
     Dim nRighe As Long
     nRighe = UBound(arrNuovo, 1)
+
+    ' 22/12/2026 (hallazgo #40): COIVA (colonna 5) e COFISCALCODE (colonna 6)
+    ' DEVONO essere testo PRIMA di scrivere i valori, non dopo - altrimenti
+    ' Excel, vedendo un valore "tutto cifre" (es. "02765880162"), lo
+    ' converte in automatico in numero e perde lo zero iniziale
+    ' (diventerebbe 2765880162). NormalizzaPartitaIva (usata dal matching
+    ' VAT, TrovaMappatura) NON toglie lo zero iniziale quando il valore non
+    ' ha un prefisso lettera (caso comune per una Partita IVA italiana
+    ' senza "IT"), quindi il confronto con la Partita IVA di Base TP
+    ' (sempre testo, zero incluso) falliva sempre in quel caso - un
+    ' cliente/azienda GIA' ESISTENTE in Infinity (stesso VAT, zero
+    ' incluso) veniva considerato "nuovo", con conseguente tentativo di
+    ' doppia creazione in Infinity (bug confermato in test il 22/12/2026,
+    ' caso "Serio Travel"/Contact id 59475, gia' presente in Infinity con
+    ' COCOMPANYID 5108 e VAT "02765880162", mai riconosciuto dal matching
+    ' perche' "Mappature" lo conservava come 2765880162, senza lo zero).
+    Foglio6.Range(Foglio6.Cells(2, 5), Foglio6.Cells(1 + nRighe, 6)).NumberFormat = "@"
+
     Foglio6.Range(Foglio6.Cells(2, 1), Foglio6.Cells(1 + nRighe, lastColFog)).Value = arrNuovo
     Foglio6.Columns("A:O").AutoFit
 
@@ -1387,9 +1418,10 @@ ErroreInfinity:
 End Function
 
 ' Dizionario chiave = ANCODICE (codice rapporto Infinity, = MVCODCON nei
-' documenti) -> Array(contactId, contactName, contactVat), costruito da
-' "Mappature". Usato da RicostruisciBaseConsolidataDaInfinity per
-' risalire da MVCODCON al cliente TravelSpirit di ogni documento.
+' documenti) -> Array(contactName, contactVat), costruito da "Mappature".
+' Usato da RicostruisciBaseConsolidataDaInfinity per risalire dal VAT del
+' cliente (non piu' da AN__NOTE - hallazgo #38, 22/12/2026) al Contact id
+' TravelSpirit di ogni documento, tramite CaricaIndiceVatContactIdBaseTP.
 Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
     Set dizPerCodice = CreateObject("Scripting.Dictionary")
     Dim lastRow As Long
@@ -1402,9 +1434,6 @@ Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
         Dim codiceRiga As String
         codiceRiga = Trim$(CStr(arr(r, 10)))
         If Len(codiceRiga) > 0 Then
-            Dim contactIdRiga As String
-            contactIdRiga = EstraiContactIdDaNota(CStr(arr(r, 12)))
-
             Dim nomeRiga As String, titoloRiga As String
             titoloRiga = Trim$(CStr(arr(r, 2)))
             If Len(titoloRiga) > 0 Then
@@ -1420,7 +1449,48 @@ Private Sub CaricaMappaturaPerCodice(ByRef dizPerCodice As Object)
             Dim kCodice As String
             kCodice = LCase$(NormalizzaCodiceConto(codiceRiga))
             If Not dizPerCodice.Exists(kCodice) Then
-                dizPerCodice.Add kCodice, Array(contactIdRiga, nomeRiga, vatRiga)
+                dizPerCodice.Add kCodice, Array(nomeRiga, vatRiga)
+            End If
+        End If
+    Next r
+End Sub
+
+' 22/12/2026 (hallazgo #38): diccionario inverso VAT normalizado ->
+' Contact id, leido de "Base TP" (Foglio4). Reemplaza a AN__NOTE para
+' resolver el Contact id de un documento ya cargado en Infinity dentro de
+' RicostruisciBaseConsolidataDaInfinity: MVCODCON -> (Mappature) -> VAT ->
+' (este diccionario) -> Contact id. Se arma sobre a Base TP ya refrescada
+' en este punto del flujo de "Aggiorna" (ver Sub Aggiorna: Base TP ->
+' Mappature -> Base Consolidata). Gana la primera fila de Base TP para
+' cada VAT normalizado (mismo criterio "primero gana" que el resto del
+' modulo). Normaliza TAMBIEN del lado de Base TP (la unica fuente que
+' siempre trae el prefijo de pais).
+Private Sub CaricaIndiceVatContactIdBaseTP(ByRef dizVatContactId As Object)
+    Set dizVatContactId = CreateObject("Scripting.Dictionary")
+    Dim colContactId As Long, colVat As Long
+    colContactId = TrovaCol(Foglio4, KEY_HEADER_CLIENTE)
+    colVat = TrovaCol(Foglio4, HEADER_CONTACT_VAT)
+    If colContactId = 0 Or colVat = 0 Then Exit Sub
+
+    Dim lastRow As Long
+    lastRow = UltimaRiga(Foglio4)
+    If lastRow < 2 Then Exit Sub
+
+    Dim lastCol As Long
+    lastCol = Foglio4.Cells(1, Foglio4.Columns.Count).End(xlToLeft).Column
+
+    Dim arr As Variant
+    arr = Foglio4.Range(Foglio4.Cells(2, 1), Foglio4.Cells(lastRow, lastCol)).Value
+
+    Dim r As Long
+    For r = 1 To UBound(arr, 1)
+        Dim vatRiga As String
+        vatRiga = Trim$(CStr(arr(r, colVat)))
+        If Len(vatRiga) > 0 Then
+            Dim kVat As String
+            kVat = LCase$(NormalizzaPartitaIva(vatRiga))
+            If Len(kVat) > 0 And Not dizVatContactId.Exists(kVat) Then
+                dizVatContactId.Add kVat, Trim$(CStr(arr(r, colContactId)))
             End If
         End If
     Next r
@@ -1660,6 +1730,13 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
     Dim dizCodice As Object
     CaricaMappaturaPerCodice dizCodice
 
+    ' 22/12/2026 (hallazgo #38): diccionario inverso VAT -> Contact id,
+    ' leido de Base TP (ya refrescada en este punto del flujo de
+    ' "Aggiorna") - reemplaza a AN__NOTE para resolver el Contact id de
+    ' cada documento. Ver CaricaIndiceVatContactIdBaseTP.
+    Dim dizVatContactId As Object
+    CaricaIndiceVatContactIdBaseTP dizVatContactId
+
     SvuotaTabella Foglio5
     ScriviIntestazioneConsolidata
 
@@ -1700,6 +1777,10 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
             GoTo RigaDocSuccessiva
         End If
 
+        ' 22/12/2026 (hallazgo #38): MVCODCON -> (Mappature) -> VAT ->
+        ' (Base TP) -> Contact id. Antes se iba directo de MVCODCON a
+        ' Contact id via AN__NOTE; ahora el VAT es el unico puente entre
+        ' los dos lados, igual que en el matching de empresas/personas.
         Dim mvCodCon As String
         mvCodCon = Trim$(CStr(arrDoc(rIn, COLDOC_MVCODCON)))
         Dim trovato As Boolean
@@ -1712,11 +1793,15 @@ Private Function RicostruisciBaseConsolidataDaInfinity(nRigheMappatura As Long) 
             If dizCodice.Exists(kCodice) Then
                 Dim infoCliente As Variant
                 infoCliente = dizCodice(kCodice)
-                contactId = CStr(infoCliente(0))
-                If Len(contactId) > 0 Then
-                    contactName = CStr(infoCliente(1))
-                    contactVat = CStr(infoCliente(2))
-                    trovato = True
+                contactName = CStr(infoCliente(0))
+                contactVat = CStr(infoCliente(1))
+                If Len(contactVat) > 0 Then
+                    Dim kVatDoc As String
+                    kVatDoc = LCase$(NormalizzaPartitaIva(contactVat))
+                    If Len(kVatDoc) > 0 And dizVatContactId.Exists(kVatDoc) Then
+                        contactId = CStr(dizVatContactId(kVatDoc))
+                        trovato = True
+                    End If
                 End If
             End If
         End If
@@ -1779,7 +1864,7 @@ RigaDocSuccessiva:
         Foglio5.Range(Foglio5.Cells(2, 1), Foglio5.Cells(1 + righeOut.Count, COL_ULTIMO_CAMPO_INFINITY)).Value = arrFinal
     End If
 
-    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", UBound(arrDoc, 1) & " documenti ricevuti da Infinity, " & righeOut.Count & " scritti in 'Base Consolidata' (" & nRisolti & " con Contact id risolto, " & (righeOut.Count - nRisolti) & " con MVCODCON non mappato/AN__NOTE non ancora valorizzato - Contact id di fallback '?MVCODCON'; " & nEsclusiFattura & " esclusi perche' gia' convertiti in fattura definitiva, MVCLADOC<>'DI')."
+    RegistraLog "Log Lettura Documenti", "", "zsys_qelenco_documenti_webservices_TabularQuery", "-", "-", "-", "-", "-", "OK", UBound(arrDoc, 1) & " documenti ricevuti da Infinity, " & righeOut.Count & " scritti in 'Base Consolidata' (" & nRisolti & " con Contact id risolto, " & (righeOut.Count - nRisolti) & " con MVCODCON non mappato/VAT non risolto in Base TP - Contact id di fallback '?MVCODCON'; " & nEsclusiFattura & " esclusi perche' gia' convertiti in fattura definitiva, MVCLADOC<>'DI')."
     RicostruisciBaseConsolidataDaInfinity = righeOut.Count
     Exit Function
 
@@ -1811,44 +1896,53 @@ End Function
 ' funzione. Stessa logica/stesso bug presenti anche in
 ' EstraiNazioneDaCodice (Modulo3_NuoveAziende.bas): tenere allineate le
 ' due funzioni se il formato cambia.
+' 22/12/2026: reescrita de forma GENERICA, reemplazando los parches
+' puntuales por pais (caso general numerico + caso especial Austria
+' "AT"+"U") que se iban acumulando uno por uno. Regla general:
+'   1. Se descartan TODAS las letras iniciales de la cadena (no solo las
+'      2 del prefijo de pais - cubre tambien letras fijas del formato
+'      nacional pegadas al prefijo, como la "U" austriaca en "ATU########").
+'   2. Del resto (desde el primer caracter no-letra hasta el final):
+'      - si es ENTERAMENTE numerico, se le quitan los ceros a la
+'        izquierda (Infinity guarda COIVA como NUMERO en ese caso, y
+'        pierde los ceros - mismo criterio que NormalizzaCodiceConto,
+'        hallazgo #10).
+'      - si tiene alguna letra en el medio (ej. sufijo holandes
+'        "008766393B01"), se deja intacto, CEROS INCLUIDOS: Infinity
+'        guarda ese valor como TEXTO en ese caso, y conserva los ceros
+'        tal cual se cargo - confirmado contra Mappature real (SNP
+'        Natuurreizen bv, COIVA="008766393B01").
+' BUG historico que motivo esto (21/12/2026): el caso especial de arriba
+' solo cubria Austria; un VAT holandes ("NL008766393B01") no coincidia
+' con ningun caso y quedaba sin normalizar, haciendo que un cliente ya
+' mapeado apareciera como "nuevo" en "Nuove aziende e persone" (mismo
+' sintoma que el caso Leonardo/ASI Reisen del hallazgo #35, pais
+' distinto). Ver hallazgo #37 en hallazgos-desarrollo.md.
+' Gemela: EstraiNazioneDaCodice (Modulo3_NuoveAziende.bas) - mismo
+' criterio de "saltar todas las letras iniciales", sin el paso de
+' ceros (no aplica en ese contexto). Mantener alineadas si cambia el
+' formato.
 Private Function NormalizzaPartitaIva(ByVal vat As String) As String
     Dim s As String
     s = Trim$(vat)
     If Len(s) >= 3 Then
-        Dim prefisso As String, resto As String
+        Dim prefisso As String
         prefisso = UCase$(Left$(s, 2))
-        resto = Mid$(s, 3)
-        If prefisso Like "[A-Z][A-Z]" And resto Like String$(Len(resto), "#") And Len(resto) > 0 Then
-            Do While Len(resto) > 1 And Left$(resto, 1) = "0"
-                resto = Mid$(resto, 2)
+        If prefisso Like "[A-Z][A-Z]" Then
+            Dim i As Long
+            i = 1
+            Do While i <= Len(s) And Mid$(s, i, 1) Like "[A-Za-z]"
+                i = i + 1
             Loop
-            NormalizzaPartitaIva = resto
-            Exit Function
-        End If
-        ' Caso speciale Austria: la partita IVA austriaca ha formato
-        ' "ATU" + 8 cifre - la "U" e' fissa, fa parte del formato
-        ' nazionale (non e' un prefisso separato), quindi "resto" sopra
-        ' ("U30871900") non risultava tutto numerico e la funzione
-        ' falliva silenziosamente, lasciando l'intera stringa
-        ' "ATU30871900" invariata. BUG CONFERMATO in test reale
-        ' 21/12/2026: una prefattura con Contact VAT number
-        ' "ATU30871900" (cliente reale: ASI Reisen, COIVA Infinity
-        ' "30871900" senza prefisso) veniva invece assegnata al cliente
-        ' "Leonardo", la cui mappatura ha (erroneamente) COIVA
-        ' "ATU30871900" CON prefisso - coincidenza di stringa esatta.
-        ' Vedi hallazgo #35 in hallazgos-desarrollo.md per il seguito
-        ' (il problema di fondo e' piu' profondo: le due VAT, una volta
-        ' normalizzate, risultano numericamente IDENTICHE - da
-        ' verificare con amministrazione/Zucchetti, non risolvibile solo
-        ' con questo fix).
-        If prefisso = "AT" And Len(resto) > 1 And UCase$(Left$(resto, 1)) = "U" Then
-            Dim restoAT As String
-            restoAT = Mid$(resto, 2)
-            If Len(restoAT) > 0 And restoAT Like String$(Len(restoAT), "#") Then
-                Do While Len(restoAT) > 1 And Left$(restoAT, 1) = "0"
-                    restoAT = Mid$(restoAT, 2)
-                Loop
-                NormalizzaPartitaIva = restoAT
+            If i > 1 And i <= Len(s) Then
+                Dim resto As String
+                resto = Mid$(s, i)
+                If resto Like String$(Len(resto), "#") Then
+                    Do While Len(resto) > 1 And Left$(resto, 1) = "0"
+                        resto = Mid$(resto, 2)
+                    Loop
+                End If
+                NormalizzaPartitaIva = resto
                 Exit Function
             End If
         End If
@@ -1856,36 +1950,29 @@ Private Function NormalizzaPartitaIva(ByVal vat As String) As String
     NormalizzaPartitaIva = s
 End Function
 
-' Cerca la mappatura corretta per un documento, dati il suo Contact id e
-' il suo Contact VAT number (presi dal documento, non dalla mappatura):
-'   - se "vat" non e' vuoto: cerca SOLO per VAT (ignora il Contact id);
-'   - se "vat" e' vuoto: cerca per Contact id.
-' Nessun fallback incrociato: se si cerca per VAT e non si trova, non si
-' ritenta per Contact id - e' considerato caso di cliente nuovo.
-' 14/12/2026: "vat" normalizzato con NormalizzaPartitaIva prima di cercare
-' (vedi sopra), per confrontare correttamente con le chiavi di dizPerVat
-' (COIVA, che Infinity pubblica senza prefisso di nazione).
-Private Function TrovaMappatura(contactId As String, vat As String, dizPerId As Object, dizPerVat As Object, ByRef infoOut As Variant) As Boolean
+' 22/12/2026 (hallazgo #38): reescrita - UNICA forma de matching es
+' Contact VAT number (del documento/fila de Base TP) contra COIVA/
+' COFISCALCODE (Mappature), normalizado con NormalizzaPartitaIva. Se
+' elimina el fallback por Contact id/AN__NOTE: si no hay VAT en la fila,
+' o el VAT normalizado no se encuentra en "Mappature", se considera
+' SIEMPRE cliente/documento nuevo - sin excepcion ni reintento por
+' Contact id. Decision del usuario: desde que "Contact VAT number" en
+' Base TP dejo de ser un placeholder vacio (hallazgo #36), esta es la
+' unica fuente de verdad para decidir si una empresa/persona ya existe.
+Private Function TrovaMappatura(vat As String, dizPerVat As Object, ByRef infoOut As Variant) As Boolean
     Dim vatTrim As String
     vatTrim = NormalizzaPartitaIva(vat)
-    If Len(vatTrim) > 0 Then
-        Dim kVat As String
-        kVat = LCase$(vatTrim)
-        If dizPerVat.Exists(kVat) Then
-            infoOut = dizPerVat(kVat)
-            TrovaMappatura = True
-        Else
-            TrovaMappatura = False
-        End If
+    If Len(vatTrim) = 0 Then
+        TrovaMappatura = False
+        Exit Function
+    End If
+    Dim kVat As String
+    kVat = LCase$(vatTrim)
+    If dizPerVat.Exists(kVat) Then
+        infoOut = dizPerVat(kVat)
+        TrovaMappatura = True
     Else
-        Dim kId As String
-        kId = LCase$(Trim$(contactId))
-        If dizPerId.Exists(kId) Then
-            infoOut = dizPerId(kId)
-            TrovaMappatura = True
-        Else
-            TrovaMappatura = False
-        End If
+        TrovaMappatura = False
     End If
 End Function
 
@@ -1958,8 +2045,8 @@ Sub Carica()
     ' Gli incassi (ZSYS_INCASSI) NON si generano da qui: amministrazione
     ' li gestisce con un flusso di lavoro separato.
 
-    Dim dizPerId As Object, dizPerVat As Object
-    CaricaMappature dizPerId, dizPerVat
+    Dim dizPerVat As Object
+    CaricaMappature dizPerVat
 
     Dim nDocumenti As Long
     Dim nSaltatiNuovi As Long, nSaltatiMod As Long
@@ -1978,7 +2065,7 @@ Sub Carica()
                 Dim infoNuovo As Variant, trovatoNuovo As Boolean
                 contactIdNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, KEY_HEADER_CLIENTE))
                 vatNuovo = CStr(ValoreHeader(Foglio2, r, OFFSET_NUOVI, HEADER_CONTACT_VAT))
-                trovatoNuovo = TrovaMappatura(contactIdNuovo, vatNuovo, dizPerId, dizPerVat, infoNuovo)
+                trovatoNuovo = TrovaMappatura(vatNuovo, dizPerVat, infoNuovo)
                 If trovatoNuovo Then infoNuovo = ApplicaDefaultMappatura(infoNuovo)
 
                 Dim codIvaDocNuovo As String
@@ -2013,7 +2100,7 @@ Sub Carica()
                     Dim infoMod As Variant, trovatoMod As Boolean
                     contactIdMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, KEY_HEADER_CLIENTE))
                     vatMod = CStr(ValoreHeader(Foglio3, r, OFFSET_MODIFICHE, HEADER_CONTACT_VAT))
-                    trovatoMod = TrovaMappatura(contactIdMod, vatMod, dizPerId, dizPerVat, infoMod)
+                    trovatoMod = TrovaMappatura(vatMod, dizPerVat, infoMod)
                     If trovatoMod Then infoMod = ApplicaDefaultMappatura(infoMod)
 
                     Dim codIvaDocMod As String

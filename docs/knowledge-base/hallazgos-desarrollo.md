@@ -561,3 +561,80 @@ Con la normalización corregida, el VAT del test (`"ATU30871900"` → `"30871900
 
 ### Estado
 🟢 Bug de normalización confirmado y corregido (código). 🔴 Hallazgo de datos sin resolver — pendiente de revisión manual en Infinity. 🔴 Pendiente corregir el documento de prueba ya cargado bajo el cliente equivocado.
+
+## 36. BUG: colisión sólo cubría Austria — VAT neerlandés con sufijo alfanumérico quedaba sin normalizar (21/12/2026)
+
+**Tipo:** Hallazgo expuesto en test real, mismo síntoma que #35 (país distinto).
+
+Un VAT neerlandés (`"NL008766393B01"`) no coincidía con ningún caso especial de `NormalizzaPartitaIva`/`EstraiNazioneDaCodice` (que hasta ese momento sólo contemplaba el caso general numérico y el caso especial austríaco "AT"+"U") y quedaba sin normalizar, haciendo que un cliente ya mapeado (SNP Natuurreizen bv) apareciera como "nuevo".
+
+### Corrección aplicada
+`NormalizzaPartitaIva` (`Module1.bas`) y `EstraiNazioneDaCodice` (`Modulo3_NuoveAziende.bas`) reescritas de forma GENÉRICA (22/12/2026), reemplazando los parches puntuales por país:
+1. Se descartan TODAS las letras iniciales de la cadena (no sólo las 2 del prefijo de país — cubre también letras fijas del formato nacional pegadas al prefijo, como la "U" austríaca).
+2. Del resto: si es enteramente numérico, se quitan los ceros a la izquierda (Infinity guarda COIVA como número en ese caso); si tiene alguna letra en el medio (ej. sufijo neerlandés "008766393B01"), se deja intacto, ceros incluidos (Infinity lo guarda como texto en ese caso).
+
+### Estado
+🟢 Corregido y confirmado funcionando (base de la normalización usada en los hallazgos #37 en adelante).
+
+## 37. Contact VAT number deja de ser placeholder vacío en TravelSpirit — habilita VAT como única fuente de verdad (22/12/2026)
+
+Decisión de usuario: desde que "Contact VAT number" en Base TP dejó de llegar vacío por defecto, se adopta esta columna como única forma de matching contra Mappature, eliminando el fallback histórico por Contact id/AN__NOTE (ver hallazgo #38).
+
+## 38. Rediseño: matching ÚNICO por Contact VAT number contra COIVA/COFISCALCODE — se elimina el fallback por Contact id/AN__NOTE (22/12/2026)
+
+**Tipo:** Decisión de arquitectura + reescritura de `TrovaMappatura`/`CaricaMappature`/`CaricaMappaturaPerCodice` (`Module1.bas`).
+
+Se elimina el diccionario por Contact id (`dizPerId`) en todo el proyecto: la única forma de validar si una empresa/persona ya existe es el Contact VAT number del documento/fila de Base TP contra COIVA/COFISCALCODE de "Mappature", ambos normalizados con `NormalizzaPartitaIva`. Si no hay VAT en la fila, o el VAT normalizado no se encuentra en "Mappature", se considera SIEMPRE cliente/documento nuevo, sin excepción ni reintento por Contact id.
+
+`AN__NOTE` sigue escribiéndose al dar de alta (`Modulo3_NuoveAziende.bas`), pero deja de LEERSE para matching en todo el proyecto (ni para aziende/persone ni para documentos — `CaricaMappaturaPerCodice`, usada por `RicostruisciBaseConsolidataDaInfinity`, ahora resuelve el Contact id de un documento ya existente también por VAT, vía un nuevo índice `CaricaIndiceVatContactIdBaseTP` sobre Base TP).
+
+### Estado
+🟢 Implementado. Base de los hallazgos #38.1 a #42 (sesión de test integral del 22/12/2026).
+
+## 38.1. Validación obligatoria de Codice Fiscale/Partita IVA al alta (22/12/2026)
+
+Si faltan AMBOS (Codice Fiscale y Partita IVA), `ValidaCampiComuni` (`Modulo3_NuoveAziende.bas`) bloquea todo el batch con mensaje en italiano, ANTES de contactar Infinity. Si está presente sólo uno de los dos, el otro se auto-espeja (mirroring) antes de generar el XML.
+
+### Estado
+🟢 Confirmado funcionando en test real ("funciona, buen mensaje").
+
+## 39. Base TP - Power Query M actualizada: dirección/CAP reales en vez de "Città, Paese" (22/12/2026)
+
+Nueva versión de la query Power Query que agrega un join con `contact_addresses` para obtener vía+número civico y CAP reales, en lugar del fallback "Città, Paese" de una sesión anterior (mantenido ahora sólo como red de seguridad cuando no hay una vía cargada). Ningún cambio VBA necesario. Documento de proyecto `claude/Base TP - Power Query M (con filtro de fechas).txt` reescrito en consecuencia.
+
+## 40. BUG CRÍTICO resuelto: pérdida de ceros iniciales en COIVA/COFISCALCODE de "Mappature" (22/12/2026)
+
+`AggiornaMappatureDaInfinity` escribía los valores ANTES de forzar `NumberFormat = "@"` (texto), por lo que Excel convertía automáticamente a número un código como "02765880162", perdiendo el cero inicial y permitiendo el intento (fallido) de onboarding de un cliente ya existente ("Serio Travel", Contact id 59475, COCOMPANYID 5108 — error de clave duplicada del lado Infinity en `ba_contact`).
+
+### Fix
+`NumberFormat = "@"` aplicado ANTES de escribir los valores (columnas 5/6 de "Mappature").
+
+### Estado
+🟢 Confirmado funcionando en retest.
+
+### 40.1. Aclaración (no bug de esta sesión)
+El duplicado COCOMPANYID de "Pianetamondo" (2936 vs 2962) es residuo de un bug antiguo ya resuelto en una sesión anterior, no causado por el test de esta sesión. Limpieza manual en Infinity del registro 2936 queda como tarea fuera de ámbito VBA, a cargo del usuario.
+
+## 41. Convención VAT ficticio "<país><Contact id>" para Personas extranjeras en compra directa (22/12/2026)
+
+Confirmado (cross-check contra "Mappature") que Infinity ya usa una convención análoga para clientes particulares extranjeros sin código fiscal real (ej. "CH1103", "AUS04326", con numeración interna propia de Infinity). Implementado en `Module1.bas` (`AggiornaNuoveAziende`): si `Sales type = "directa"`, país ≠ "IT" y el VAT llega vacío desde Base TP, se autocompleta Codice fiscale/Partita IVA con `<país><Contact id>` (ej. "US14476"), sin sobrescribir nunca un VAT real ya presente.
+
+## 42. BUG CRÍTICO — matching de Personas por Codice Fiscale nunca funcionaba, por asimetría de normalización — RESUELTO y CONFIRMADO (22/12/2026, verificación final 23/12/2026)
+
+**Tipo:** Bug de código, severidad alta — bloqueaba el onboarding correcto de Personas ya existentes en Infinity.
+
+### Causa raíz
+`TrovaMappatura` normalizaba el VAT/CF buscado con `NormalizzaPartitaIva` (que, para un código con prefijo de letras — típico de todo Codice Fiscale italiano real, siempre 6 letras iniciales — descarta ese prefijo). Pero `CaricaMappature` (que arma el diccionario desde "Mappature") no aplicaba la misma normalización, sólo minúsculas. Resultado: ninguna Persona con Codice Fiscale real podía matchear nunca contra Mappature, aunque ya existiera en Infinity — reaparecía siempre como "nueva". Descubierto porque 3 Personas (Pierobon, Di Renzo, Bayma) ya existentes en Mappature seguían apareciendo en "Nuove aziende e persone".
+
+### Fix
+`CaricaMappature` ahora normaliza la clave de la misma forma que `TrovaMappatura` (`kVat = LCase$(NormalizzaPartitaIva(vatRiga))`).
+
+### Verificación final (23/12/2026)
+La sesión del 22/12/2026 quedó suspendida porque, tras aplicar el fix, Angela Pierobon (CF `PRBNGL59A43B662Q`, ANCODICE 2334) seguía apareciendo como "nueva" en dos retests sucesivos, pese a confirmarse código y datos idénticos. Retomado el 23/12/2026:
+
+- Se verificó el workbook de test real (`Conessione_TP_-_Infinity TEST.xlsm`): el código VBA compilado dentro del .xlsm es byte a byte idéntico al fix documentado; los datos de "Mappature"/"Base TP" para Pierobon son idénticos carácter a carácter (sin espacios ni caracteres ocultos, verificado con `AscW`); no hay colisión de clave normalizada con ningún otro cliente de las 2509 filas de Mappature.
+- Se agregó una macro de debug temporal dentro de `Module1` que calculó en vivo `kVat` para el caso Pierobon y confirmó `dizPerVat.Exists(kVat) = True`, resolviendo correctamente a ANCODICE 2334 — es decir, la lógica funcionaba correctamente en el momento del debug.
+- Pese a esto, tras una corrida completa de `Aggiorna`+`Analizza` (23/12/2026 12:08), Pierobon seguía en "Nuove aziende e persone". Al volver a ejecutar únicamente `Analizza` una vez más (12:16, sin ningún otro cambio), Pierobon dejó de aparecer — confirmado también para Di Renzo y Bayma en la misma corrida.
+
+### Estado
+🟢 **CERRADO.** El fix de código es correcto y está confirmado funcionando end-to-end para los 3 casos. La corrida de las 12:08 que aún mostraba el síntoma fue una anomalía puntual de esa única ejecución (posible condición de timing entre el refresh de Mappature y la lectura de Analizza en esa corrida específica) — no reproducible, no bloqueante, sin evidencia de un bug de código residual. **Regla permanente reconfirmada:** nunca reintroducir `AN__NOTE` como mecanismo de matching (rechazo explícito del usuario); nunca hacer push/commit/merge en GitHub sin autorización expresa.

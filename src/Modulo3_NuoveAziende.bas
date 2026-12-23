@@ -184,9 +184,10 @@ Private Const CATEGORIA_CONTABILE_FALLBACK As String = "DV"
 Private Const CODICE_PAGAMENTO_FALLBACK As String = "BON"   ' fallback se la colonna 'Codice Pagamento' e vuota (ha gia un default lato Module1.bas)
 
 ' Prefisso della nota TravelSpirit scritta in AN__NOTE sul rapporto
-' (ZSYS_RAPPORTI). Usato anche da Module1.bas (EstraiContactIdDaNota) per
-' ritrovare il Contact id di un cliente a partire da "Mappature" - tenerlo
-' allineato tra i due moduli se il formato cambia.
+' (ZSYS_RAPPORTI), solo a scopo informativo/storico sulla scheda cliente
+' in Infinity. Dal 22/12/2026 (hallazgo #38) Module1.bas NON legge piu'
+' questo campo per nessun matching (ne' aziende/persone ne' documenti) -
+' il valore scritto qui non ha piu' alcun consumo funzionale altrove.
 Private Const PREFISSO_NOTA As String = "TravelSpirit: "
 
 ' Colonne del foglio "Nuove aziende e persone" (fisse, create insieme al
@@ -297,11 +298,27 @@ Public Sub CaricaNuoveAziende()
         Exit Sub
     End If
 
-    If MsgBox("Verranno create in Infinity " & righeAziende.Count & " azienda/e e " & righePersone.Count & _
-              " persona/e (ZSYS_AZIENDE/ZSYS_PERSONE + ZSYS_RAPPORTI)." & vbCrLf & _
-              "Ogni riga viene inviata a Infinity con una chiamata SOAP separata (non in un unico batch), " & _
-              "per evitare che Infinity assegni lo stesso codice interno a righe diverse." & vbCrLf & _
-              "Procedere?", vbQuestion + vbYesNo, "Conferma caricamento nuove aziende/persone") <> vbYes Then
+    ' 22/12/2026 (hallazgo #41): il messaggio di conferma distingue
+    ' quante righe (per Aziende e Persone separatamente) sono italiane e
+    ' quante straniere, e avvisa che per le Persone straniere senza VAT
+    ' reale si usa il codice placeholder "<paese><Contact id>" (vedi
+    ' regola in Module1.bas/AggiornaNuoveAziende).
+    Dim azIT As Long, azEstero As Long, perIT As Long, perEstero As Long
+    ContaPerPaese wsNuove, righeAziende, azIT, azEstero
+    ContaPerPaese wsNuove, righePersone, perIT, perEstero
+
+    Dim msgConferma As String
+    msgConferma = "Verranno create in Infinity:" & vbCrLf & _
+                  "- Aziende: " & azIT & " italiane, " & azEstero & " estere" & vbCrLf & _
+                  "- Persone: " & perIT & " italiane, " & perEstero & " estere"
+    If perEstero > 0 Then
+        msgConferma = msgConferma & vbCrLf & vbCrLf & _
+                      "Nota: per le Persone estere senza Partita IVA/Codice Fiscale reale, " & _
+                      "il codice VAT usato e' ""<paese><Contact id>"" (es. ""US14476"")."
+    End If
+    msgConferma = msgConferma & vbCrLf & vbCrLf & "Procedere?"
+
+    If MsgBox(msgConferma, vbQuestion + vbYesNo, "Conferma caricamento nuove aziende/persone") <> vbYes Then
         Exit Sub
     End If
 
@@ -511,6 +528,26 @@ End Function
 ' problema trovato (processa TUTTE le righe prima di ritornare, cosi'
 ' l'utente vede in un colpo solo tutto quello che manca).
 ' ---------------------------------------------------------------------
+' ---------------------------------------------------------------------
+' 22/12/2026 (hallazgo #41): conta quante righe di una collezione (indici
+' di riga di "Nuove aziende e persone") sono italiane ("Contact country"
+' = "IT") e quante estere, per il messaggio di conferma di
+' CaricaNuoveAziende.
+' ---------------------------------------------------------------------
+Private Sub ContaPerPaese(ws As Worksheet, righe As Collection, ByRef nIT As Long, ByRef nEstero As Long)
+    nIT = 0: nEstero = 0
+    Dim idx As Variant, r As Long, paese As String
+    For Each idx In righe
+        r = CLng(idx)
+        paese = UCase$(Trim$(CStr(ws.Cells(r, COL_CONTACT_COUNTRY).Value)))
+        If paese = CODICE_PAESE_ITALIA Then
+            nIT = nIT + 1
+        Else
+            nEstero = nEstero + 1
+        End If
+    Next idx
+End Sub
+
 Private Function ValidaCampiObbligatori(ws As Worksheet, righeAziende As Collection, righePersone As Collection) As String
     Dim msg As String
     Dim idx As Variant, r As Long
@@ -547,6 +584,17 @@ Private Function ValidaCampiComuni(ws As Worksheet, r As Long, contactId As Stri
     End If
     If Len(Trim$(ws.Cells(r, COL_CODICE_PAGAMENTO).Text)) = 0 Then
         msg = msg & "- Riga " & r & " (Contact id " & contactId & "): manca 'Codice Pagamento'." & vbCrLf
+    End If
+    ' 22/12/2026 (hallazgo #38, requisito di processo): un'azienda/persona
+    ' non puo' essere creata in Infinity senza NESSUN identificativo
+    ' fiscale. Se Codice fiscale e Partita IVA sono ENTRAMBI vuoti, si
+    ' blocca qui (come gli altri campi obbligatori sopra). Se ne manca
+    ' solo UNO dei due, non e' un errore: XmlAddAzienda/XmlAddPersona
+    ' specchiano automaticamente il valore presente sul campo mancante
+    ' (vedi quelle funzioni) - qui si richiede solo che almeno uno dei due
+    ' sia compilato.
+    If Len(Trim$(ws.Cells(r, COL_CODICE_FISCALE).Text)) = 0 And Len(Trim$(ws.Cells(r, COL_PARTITA_IVA).Text)) = 0 Then
+        msg = msg & "- Riga " & r & " (Contact id " & contactId & "): mancano sia 'Codice fiscale' che 'Partita IVA' - almeno uno dei due e' obbligatorio." & vbCrLf
     End If
     ValidaCampiComuni = msg
 End Function
@@ -602,34 +650,35 @@ End Function
 ' funzione. Stessa logica/stesso bug presenti anche in
 ' NormalizzaPartitaIva (Module1.bas): tenere allineate le due funzioni
 ' se il formato cambia.
+' 22/12/2026: reescrita de forma GENERICA, alineada con la nueva
+' NormalizzaPartitaIva (Module1.bas) - ver hallazgo #37 en
+' hallazgos-desarrollo.md. En vez de parches puntuales por pais (caso
+' general numerico + caso especial Austria "AT"+"U"), se descartan TODAS
+' las letras iniciales de la cadena (no solo las 2 del prefijo ISO),
+' cubriendo tambien letras fijas pegadas al prefijo (la "U" austriaca) y
+' sufijos alfanumericos como el holandes ("NL008766393B01"). El nombre
+' del pais devuelto (para OFNATION) sigue siendo solo las 2 primeras
+' letras (prefisso); lo que queda tras saltar TODAS las letras iniciales
+' se deja en "codice" tal cual, sin tocar ceros (a diferencia de
+' NormalizzaPartitaIva, aqui el valor se usa para ENVIAR COIVA/
+' COFISCALCODE a Infinity, no para comparar, asi que no hace falta
+' replicar el criterio de ceros de ese lado).
 Private Function EstraiNazioneDaCodice(ByRef codice As String) As String
     EstraiNazioneDaCodice = ""
     If Len(codice) < 3 Then Exit Function
-    Dim prefisso As String, resto As String
+    Dim prefisso As String
     prefisso = UCase$(Left$(codice, 2))
     If Not (prefisso Like "[A-Z][A-Z]") Then Exit Function
-    resto = Mid$(codice, 3)
-    If Len(resto) = 0 Then Exit Function
-    If resto Like String$(Len(resto), "#") Then
-        EstraiNazioneDaCodice = prefisso
-        codice = resto
-        Exit Function
-    End If
-    ' Caso speciale Austria: partita IVA formato "ATU" + 8 cifre - la "U"
-    ' e' fissa (fa parte del formato nazionale, non un prefisso a parte),
-    ' quindi "resto" sopra non risultava mai tutto numerico e la funzione
-    ' falliva in silenzio, lasciando l'intero codice "ATU########"
-    ' invariato in COIVA al momento di creare l'azienda/persona in
-    ' Infinity - BUG CONFERMATO in test reale 21/12/2026 (vedi Module1.bas
-    ' / NormalizzaPartitaIva e hallazgo #35 in hallazgos-desarrollo.md).
-    If prefisso = "AT" And Len(resto) > 1 And UCase$(Left$(resto, 1)) = "U" Then
-        Dim restoAT As String
-        restoAT = Mid$(resto, 2)
-        If Len(restoAT) > 0 And restoAT Like String$(Len(restoAT), "#") Then
-            EstraiNazioneDaCodice = prefisso
-            codice = restoAT
-        End If
-    End If
+
+    Dim i As Long
+    i = 1
+    Do While i <= Len(codice) And Mid$(codice, i, 1) Like "[A-Za-z]"
+        i = i + 1
+    Loop
+    If i = 1 Or i > Len(codice) Then Exit Function
+
+    EstraiNazioneDaCodice = prefisso
+    codice = Mid$(codice, i)
 End Function
 
 ' ---------------------------------------------------------------------
@@ -740,6 +789,13 @@ Private Function XmlAddAzienda(ws As Worksheet, r As Long) As String
     piva = Trim$(ws.Cells(r, COL_PARTITA_IVA).Text)            ' idem
     paese = Trim$(CStr(ws.Cells(r, COL_CONTACT_COUNTRY).Value))
 
+    ' 22/12/2026 (hallazgo #38, requisito di processo): se manca solo UNO
+    ' dei due (Codice fiscale/Partita IVA), si specchia il valore presente
+    ' sul campo mancante - ValidaCampiComuni garantisce gia' che almeno
+    ' uno dei due sia compilato prima di arrivare qui.
+    If Len(piva) = 0 And Len(codFiscale) > 0 Then piva = codFiscale
+    If Len(codFiscale) = 0 And Len(piva) > 0 Then codFiscale = piva
+
     Dim ofAddress As String, ofCap As String, ofProv As String
     CalcolaSedePrimaria ws, r, paese, ofAddress, ofCap, ofProv
 
@@ -814,6 +870,13 @@ Private Function XmlAddPersona(ws As Worksheet, r As Long) As String
     codFiscale = Trim$(ws.Cells(r, COL_CODICE_FISCALE).Text)
     piva = Trim$(ws.Cells(r, COL_PARTITA_IVA).Text)
     paese = Trim$(CStr(ws.Cells(r, COL_CONTACT_COUNTRY).Value))
+
+    ' 22/12/2026 (hallazgo #38, requisito di processo): se manca solo UNO
+    ' dei due (Codice fiscale/Partita IVA), si specchia il valore presente
+    ' sul campo mancante - ValidaCampiComuni garantisce gia' che almeno
+    ' uno dei due sia compilato prima di arrivare qui.
+    If Len(piva) = 0 And Len(codFiscale) > 0 Then piva = codFiscale
+    If Len(codFiscale) = 0 And Len(piva) > 0 Then codFiscale = piva
 
     Dim ofAddress As String, ofCap As String, ofProv As String
     CalcolaSedePrimaria ws, r, paese, ofAddress, ofCap, ofProv
